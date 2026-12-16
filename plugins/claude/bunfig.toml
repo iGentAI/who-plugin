@@ -1,0 +1,8 @@
+# Bun settings for Who's MCP server and hooks. Who always starts Bun with
+# `--config=<this file> --no-env-file`, so the project directory's own bunfig.toml (which can
+# preload code) and .env files (which could change Who's settings) are never read.
+telemetry = false
+
+[install]
+# Who imports only Node built-ins; never install packages at run time.
+auto = "disable"

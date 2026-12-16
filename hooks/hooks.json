@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "name": "who-session-start",
+            "type": "command",
+            "command": "node \"${extensionPath}/hooks/inbox_hook.mjs\" --harness=gemini-cli",
+            "timeout": 10000
+          }
+        ]
+      }
+    ],
+    "BeforeAgent": [
+      {
+        "hooks": [
+          {
+            "name": "who-before-agent",
+            "type": "command",
+            "command": "node \"${extensionPath}/hooks/inbox_hook.mjs\" --harness=gemini-cli",
+            "timeout": 10000
+          }
+        ]
+      }
+    ]
+  }
+}

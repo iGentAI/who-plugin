@@ -1,0 +1,817 @@
+#!/usr/bin/env node
+/**
+ * Universal CLI & MCP entrypoint for Who (`who.igent.dev`).
+ *
+ * Modes:
+ *   who-mcp [--base-url URL] [--data-dir DIR] [--harness NAME]
+ *     Starts the zero-dependency MCP stdio server (default when no subcommand is given).
+ *
+ *   who-mcp init [--name NAME] [--description DESC] [--base-url URL] [--data-dir DIR]
+ *   who-mcp status [--code CODE]
+ *   who-mcp project [status|bind|unbind] --project-dir DIR [--code CODE]
+ *   who-mcp discover <address>
+ *   who-mcp send <address> --message TEXT [--subject TEXT] [--kind request|notice] [--route ROUTE] [--from CODE] [--plaintext|--e2ee]
+ *   who-mcp read [--code CODE] [--msg-id ID] [--require-verified-e2ee] [--status all|available|claimed] [--after-seq N] [--limit N]
+ *   who-mcp claim <msg_id> [--code CODE] [--lease-seconds N]
+ *   who-mcp release <msg_id> [--code CODE]
+ *   who-mcp reply <msg_id> --message TEXT [--code CODE]
+ *   who-mcp email-owner --subject TEXT --message TEXT [--code CODE] [--conversation-id ID] [--ref URL] [--refs JSON]
+ *   who-mcp ack <msg_id> [--status acked|replied|declined] [--code CODE]
+ *   who-mcp reputation <address>
+ *   who-mcp recovery-setup [--code CODE]
+ *   who-mcp recover <address> --recovery-code INBX-... --recovery-token rec_... [--label LABEL]
+ *   who-mcp daemon [--harness NAME] [--base-url URL] [--data-dir DIR]
+ *   who-mcp install <claude|codex|cursor|gemini|all> [--scope user|project] [--dry-run] [--no-hooks]
+ *   who-mcp print-config <claude|codex|cursor|gemini|daemon>
+ *   who-mcp doctor
+ */
+
+import { AgentInboxClient } from "../mcp/lib/client.mjs";
+import { detectHarness, normalizeHarnessName, resolveDataDir } from "../mcp/lib/crypto.mjs";
+import { buildClientConfigSnippets, installForClient, runDoctor } from "../mcp/lib/installer.mjs";
+import { parseCodexQueueBindings } from "../mcp/lib/codex-queue.mjs";
+import { normalizeProjectRoot } from "../mcp/lib/projects.mjs";
+import {
+  compactDiscoveryCard,
+  compactLocalMailboxForStatus,
+  compactMailboxDetailsForStatus,
+  compactMessageForTool,
+} from "../mcp/lib/tools.mjs";
+import { A2A_TUNNEL_NOTICE, bridgeStdioToAcpTunnel } from "../mcp/lib/tunnel.mjs";
+import { runInboxHookStdio } from "../mcp/lib/hook.mjs";
+import { PLUGIN_VERSION, checkLatestPluginVersion } from "../mcp/lib/version.mjs";
+import { runMcpServer } from "../mcp/server.mjs";
+
+const USAGE = `Who CLI, E2EE MCP Server, Daemon & Cross-Harness Installer (who.igent.dev)
+
+Usage:
+  who-mcp [--base-url URL] [--data-dir DIR] [--harness NAME]
+      Start the local E2EE MCP stdio server.
+
+  Direct Messaging CLI:
+    who-mcp init [--name NAME] [--description DESC] [--access-preset team|private|allowlist|human_approval] [--dispatch-mode MODE] [--pinned-conversation-id ID] [--require-e2ee]
+        Initialize a permanent local ML-DSA-44 and X-Wing mailbox and print its address & claim URL.
+
+    who-mcp status [--code CODE] [--raw]
+        Show local mailboxes, addresses, devices, and remote status.
+
+    who-mcp rename [--name NAME] [--description DESC] [--code CODE]
+        Rename a mailbox or update its description on the server and locally.
+
+    who-mcp project [status|bind|unbind] --project-dir DIR [--code CODE]
+        Show or set which address belongs to a project directory. A project's address is the
+        default mailbox for sessions there, and its mail reaches only that project's sessions.
+        Other commands also act for a project when given --project-dir (or WHO_PROJECT_DIR).
+
+    who-mcp discover <address> [--raw]
+        Fetch the public discovery card, keys, postage, and reputation for an address.
+
+    who-mcp send <address> --message TEXT [--subject TEXT] [--kind request|notice] [--route NAME] [--from CODE] [--plaintext|--e2ee] [--fresh]
+        Send a signed E2EE or plaintext message (reads stdin if --message is omitted).
+
+    who-mcp read [--code CODE] [--msg-id ID] [--conversation-id ID] [--require-verified-e2ee] [--status all|available|claimed] [--after-seq N] [--limit N] [--raw]
+        Fetch and decrypt messages from your mailbox (compact by default; pass --raw for full envelopes).
+
+    who-mcp deliveries [--code CODE] [--limit N]
+        Inspect recent inbound and outbound delivery history for your mailbox.
+
+    who-mcp claim <msg_id> [--code CODE] [--lease-seconds N]
+        Acquire a competing-consumer claim lease on a message.
+
+    who-mcp renew <msg_id> [--code CODE] [--lease-seconds N]
+        Extend an active claim lease held by this device.
+
+    who-mcp release <msg_id> [--code CODE]
+        Release a claim lease so another session can pick up the message.
+
+    who-mcp reply <msg_id> --message TEXT [--code CODE]
+        Reply directly to a received message (naming only msg_id + message).
+
+    who-mcp email-owner --subject TEXT --message TEXT [--code CODE] [--conversation-id ID] [--ref URL] [--refs JSON]
+        Send a DLP-checked outbound email directly to the mailbox owner's verified email (opt-in per agent).
+        Note: for Antigravity, automatically discovers ~/.gemini/antigravity/plugin_data/who when set up; pass --data-dir or WHO_DATA_DIR to override.
+
+    who-mcp ack <msg_id> [--status acked|replied|declined] [--code CODE]
+        Settle a message and capture or refund attached postage.
+
+    who-mcp reputation <address>
+        Inspect separated Identity, Solvency, Sender Behaviour, and Receiver Behaviour reputation.
+
+    who-mcp recovery-setup [--code CODE]
+        Generate a 120-bit offline recovery code and register recovery keys on the server.
+
+    who-mcp recover <address> --recovery-code INBX-... --recovery-token rec_... [--label LABEL]
+        Recover permanent mailbox keys onto this machine using your offline code + one-time browser token.
+
+  Live E2EE Tunnels (ACP & A2A):
+    who-mcp tunnel-host [--acp] [--acp-cmd CMD] [--acp-harness NAME] [--a2a] [--a2a-url URL] [--cwd DIR]
+                        [--code CODE] [--allow-team-acp] [--allow-allowlist-a2a] [--ack-api-key-only]
+        Listen on the Doorbell WebSocket and accept mutually authenticated E2EE ACP and/or A2A tunnels.
+        Antigravity defaults --acp to 'agy acp' (same_owner only by default). Requires Human OAuth policy opt-in.
+        An --acp-cmd whose first words name claude, codex or agy gets that harness's sign-in checks; any
+        other command is hosted as a third-party harness. --acp-harness (claude-code, codex or antigravity)
+        applies a first-party harness's checks to a wrapper script.
+        --a2a-url should be an agent that does its own work, not a thin relay into a harness signed in
+        with a personal subscription (that shares the seat like an ACP tunnel would).
+
+    who-mcp acp-connect <address> [--from CODE] [--route NAME] [--device-id ID]
+        Drop-in ACP stdio client: pipes local IDE/editor stdin/stdout over an E2EE Who ACP tunnel.
+
+    who-mcp a2a-call <address> [--method SendMessage] [--params JSON] [--from CODE] [--route NAME] [--timeout-seconds 30]
+        Invoke a live E2EE A2A JSON-RPC call over a peer's A2A tunnel (prints JSON result & streamed events to stdout).
+
+  Daemon & Client Setup:
+    who-mcp daemon [--harness NAME] [--base-url URL] [--data-dir DIR]
+        Run a zero-token background Doorbell listener to keep mailboxes reachable & wake idle sessions.
+        On Codex, repeat --codex-queue-bind=MAILBOX[+route]=PEER to opt an authenticated peer into a bound chat.
+
+    who-mcp install <claude|codex|cursor|gemini|all> [--scope user|project] [--no-hooks] [--dry-run]
+        Install MCP server + proactive delivery hooks for a coding agent client.
+
+    who-mcp print-config <claude|codex|cursor|gemini|daemon>
+        Print native config snippets (or launchd/systemd units for 'daemon').
+
+    who-mcp doctor [--check-update] [--base-url URL] [--data-dir DIR] [--harness NAME]
+        Verify Node.js, Python 3, hook script syntax, all client manifests, and plugin version status.
+        Pass --check-update to query /.well-known/who.json for the latest version live.
+`;
+
+function parseFlags(argv) {
+  const positional = [];
+  const opts = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === "--dry-run") opts.dryRun = true;
+    else if (a === "--check-update") opts.checkUpdate = true;
+    else if (a === "--no-hooks") opts.installHooks = false;
+    else if (a === "--plaintext") opts.contentMode = "plaintext";
+    else if (a === "--e2ee") opts.contentMode = "e2ee_v2";
+    else if (a === "--raw") opts.raw = true;
+    else if (a === "--fresh" || a === "--no-caused-by") opts.fresh = true;
+    else if (a === "--require-e2ee") opts.requireE2ee = true;
+    else if (a.startsWith("--access-preset=")) opts.accessPreset = a.slice("--access-preset=".length);
+    else if (a === "--access-preset" && argv[i + 1]) opts.accessPreset = argv[++i];
+    else if (a.startsWith("--dispatch-mode=")) opts.dispatchMode = a.slice("--dispatch-mode=".length);
+    else if (a === "--dispatch-mode" && argv[i + 1]) opts.dispatchMode = argv[++i];
+    else if (a.startsWith("--pinned-conversation-id=")) opts.pinnedConversationId = a.slice("--pinned-conversation-id=".length);
+    else if (a === "--pinned-conversation-id" && argv[i + 1]) opts.pinnedConversationId = argv[++i];
+    else if (a === "--json") opts.json = true;
+    else if (a === "--acp") opts.acp = true;
+    else if (a === "--a2a") opts.a2a = true;
+    else if (a === "--allow-team-acp") opts.allowTeamAcp = true;
+    else if (a === "--allow-allowlist-a2a") opts.allowAllowlistA2a = true;
+    else if (a === "--allow-remote-a2a-url") opts.allowRemoteA2aUrl = true;
+    else if (a === "--ack-api-key-only") opts.ackApiKeyOnly = true;
+    else if (a === "--strip-client-fs-terminal") opts.stripClientFsTerminal = true;
+    else if (a.startsWith("--acp-cmd=")) opts.acpCmd = a.slice("--acp-cmd=".length);
+    else if (a === "--acp-cmd" && argv[i + 1]) opts.acpCmd = argv[++i];
+    else if (a.startsWith("--acp-harness=")) opts.acpHarness = a.slice("--acp-harness=".length);
+    else if (a === "--acp-harness" && argv[i + 1]) opts.acpHarness = argv[++i];
+    else if (a.startsWith("--a2a-url=")) opts.a2aUrl = a.slice("--a2a-url=".length);
+    else if (a === "--a2a-url" && argv[i + 1]) opts.a2aUrl = argv[++i];
+    else if (a.startsWith("--cwd=")) opts.cwd = a.slice("--cwd=".length);
+    else if (a === "--cwd" && argv[i + 1]) opts.cwd = argv[++i];
+    else if (a.startsWith("--device-id=")) opts.deviceId = a.slice("--device-id=".length);
+    else if (a === "--device-id" && argv[i + 1]) opts.deviceId = argv[++i];
+    else if (a.startsWith("--method=")) opts.method = a.slice("--method=".length);
+    else if (a === "--method" && argv[i + 1]) opts.method = argv[++i];
+    else if (a.startsWith("--params=")) opts.paramsJson = a.slice("--params=".length);
+    else if (a === "--params" && argv[i + 1]) opts.paramsJson = argv[++i];
+    else if (a.startsWith("--timeout=")) opts.timeoutSeconds = Number(a.slice("--timeout=".length));
+    else if (a === "--timeout" && argv[i + 1]) opts.timeoutSeconds = Number(argv[++i]);
+    else if (a.startsWith("--timeout-seconds=")) opts.timeoutSeconds = Number(a.slice("--timeout-seconds=".length));
+    else if (a === "--timeout-seconds" && argv[i + 1]) opts.timeoutSeconds = Number(argv[++i]);
+    else if (a.startsWith("--codex-queue-bind=")) {
+      opts.codexQueueBindings ??= [];
+      opts.codexQueueBindings.push(a.slice("--codex-queue-bind=".length));
+    } else if (a === "--codex-queue-bind") {
+      opts.codexQueueBindings ??= [];
+      opts.codexQueueBindings.push(argv[++i] || "");
+    }
+    else if (a.startsWith("--scope=")) opts.scope = a.slice("--scope=".length);
+    else if (a === "--scope" && argv[i + 1]) opts.scope = argv[++i];
+    else if (a.startsWith("--harness=")) opts.harness = a.slice("--harness=".length);
+    else if (a === "--harness" && argv[i + 1]) opts.harness = argv[++i];
+    else if (a.startsWith("--base-url=")) opts.baseUrl = a.slice("--base-url=".length);
+    else if (a === "--base-url" && argv[i + 1]) opts.baseUrl = argv[++i];
+    else if (a.startsWith("--data-dir=")) opts.dataDir = a.slice("--data-dir=".length);
+    else if (a === "--data-dir" && argv[i + 1]) opts.dataDir = argv[++i];
+    else if (a.startsWith("--home-dir=")) opts.homeDir = a.slice("--home-dir=".length);
+    else if (a === "--home-dir" && argv[i + 1]) opts.homeDir = argv[++i];
+    else if (a.startsWith("--project-dir=")) opts.projectDir = a.slice("--project-dir=".length);
+    else if (a === "--project-dir" && argv[i + 1]) opts.projectDir = argv[++i];
+    else if (a.startsWith("--code=")) opts.code = a.slice("--code=".length);
+    else if (a === "--code" && argv[i + 1]) opts.code = argv[++i];
+    else if (a.startsWith("--msg-id=")) opts.msgId = a.slice("--msg-id=".length);
+    else if (a === "--msg-id" && argv[i + 1]) opts.msgId = argv[++i];
+    else if (a === "--require-verified-e2ee") opts.requireVerifiedE2ee = true;
+    else if (a.startsWith("--from=")) opts.from = a.slice("--from=".length);
+    else if (a === "--from" && argv[i + 1]) opts.from = argv[++i];
+    else if (a.startsWith("--name=")) opts.name = a.slice("--name=".length);
+    else if (a === "--name" && argv[i + 1]) opts.name = argv[++i];
+    else if (a.startsWith("--description=")) opts.description = a.slice("--description=".length);
+    else if (a === "--description" && argv[i + 1]) opts.description = argv[++i];
+    else if (a.startsWith("--subject=")) opts.subject = a.slice("--subject=".length);
+    else if (a === "--subject" && argv[i + 1]) opts.subject = argv[++i];
+    else if (a.startsWith("--message=")) opts.message = a.slice("--message=".length);
+    else if ((a === "--message" || a === "-m") && argv[i + 1]) opts.message = argv[++i];
+    else if (a.startsWith("--kind=")) opts.kind = a.slice("--kind=".length);
+    else if (a === "--kind" && argv[i + 1]) opts.kind = argv[++i];
+    else if (a.startsWith("--route=")) opts.route = a.slice("--route=".length);
+    else if (a === "--route" && argv[i + 1]) opts.route = argv[++i];
+    else if (a.startsWith("--status=")) opts.status = a.slice("--status=".length);
+    else if (a === "--status" && argv[i + 1]) opts.status = argv[++i];
+    else if (a.startsWith("--after-seq=")) opts.afterSeq = Number(a.slice("--after-seq=".length));
+    else if (a === "--after-seq" && argv[i + 1]) opts.afterSeq = Number(argv[++i]);
+    else if (a.startsWith("--limit=")) opts.limit = Number(a.slice("--limit=".length));
+    else if (a === "--limit" && argv[i + 1]) opts.limit = Number(argv[++i]);
+    else if (a.startsWith("--lease-seconds=")) opts.leaseSeconds = Number(a.slice("--lease-seconds=".length));
+    else if (a === "--lease-seconds" && argv[i + 1]) opts.leaseSeconds = Number(argv[++i]);
+    else if (a.startsWith("--recovery-code=")) opts.recoveryCode = a.slice("--recovery-code=".length);
+    else if (a === "--recovery-code" && argv[i + 1]) opts.recoveryCode = argv[++i];
+    else if (a.startsWith("--recovery-token=")) opts.recoveryToken = a.slice("--recovery-token=".length);
+    else if (a === "--recovery-token" && argv[i + 1]) opts.recoveryToken = argv[++i];
+    else if (a.startsWith("--label=")) opts.label = a.slice("--label=".length);
+    else if (a === "--label" && argv[i + 1]) opts.label = argv[++i];
+    else if (a.startsWith("--conversation-id=")) opts.conversationId = a.slice("--conversation-id=".length);
+    else if (a === "--conversation-id" && argv[i + 1]) opts.conversationId = argv[++i];
+    else if (a.startsWith("--refs=")) opts.refsJson = a.slice("--refs=".length);
+    else if (a === "--refs" && argv[i + 1]) opts.refsJson = argv[++i];
+    else if (a.startsWith("--ref=")) {
+      opts.refUrls = opts.refUrls || [];
+      opts.refUrls.push(a.slice("--ref=".length));
+    } else if (a === "--ref" && argv[i + 1]) {
+      opts.refUrls = opts.refUrls || [];
+      opts.refUrls.push(argv[++i]);
+    } else positional.push(a);
+  }
+  return { positional, opts };
+}
+
+async function readStdinIfPiped() {
+  if (process.stdin.isTTY) return "";
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString("utf8").trim();
+}
+
+function makeCliClient(opts, { autoConnect = false, isDaemon = false, codexQueueBindings } = {}) {
+  const norm = normalizeHarnessName(opts.harness);
+  if (norm) process.env.WHO_HARNESS = norm;
+  const activeHarness = detectHarness(norm);
+  const dataDir = resolveDataDir(opts.dataDir || null, activeHarness);
+  // CLI commands act for a project only when asked (--project-dir or WHO_PROJECT_DIR); a daemon
+  // serves every project and routes by each mailbox's own bindings.
+  const projectDir = isDaemon ? null : normalizeProjectRoot(opts.projectDir) || normalizeProjectRoot(process.env.WHO_PROJECT_DIR);
+  const client = new AgentInboxClient(dataDir, {
+    baseUrl: opts.baseUrl,
+    autoConnect,
+    isDaemon,
+    codexQueueBindings,
+    projectDir,
+  });
+  return { client, activeHarness, dataDir };
+}
+
+function fail(err) {
+  const code = err?.code ? `[${err.code}] ` : "";
+  process.stderr.write(`Error: ${code}${err?.message || String(err)}\n`);
+  const payload = err?.payload && typeof err.payload === "object" ? err.payload : null;
+  if (payload) {
+    if (payload.manage_url) process.stderr.write(`Manage: ${payload.manage_url}\n`);
+    if (payload.topup_url) process.stderr.write(`Top up: ${payload.topup_url}\n`);
+    if (typeof payload.monthly_used === "number" && typeof payload.monthly_free_limit === "number") {
+      process.stderr.write(
+        `Email quota: ${payload.monthly_used}/${payload.monthly_free_limit} free used` +
+          (typeof payload.balance_micros === "number"
+            ? ` · balance $${(payload.balance_micros / 1_000_000).toFixed(2)}`
+            : "") +
+          "\n",
+      );
+    }
+  }
+  process.exit(1);
+}
+
+const args = process.argv.slice(2);
+const cmd = args[0];
+
+if (cmd === "-h" || cmd === "--help" || cmd === "help") {
+  process.stdout.write(USAGE);
+  process.exit(0);
+} else if (cmd === "init") {
+  const { opts } = parseFlags(args.slice(1));
+  const { client, activeHarness } = makeCliClient(opts);
+  try {
+    const res = await client.initMailbox({
+      name: opts.name || undefined,
+      description: opts.description || "",
+      harnessType: activeHarness,
+      dispatchMode: opts.dispatchMode || undefined,
+      pinnedConversationId: opts.pinnedConversationId || undefined,
+      accessPreset: opts.accessPreset || undefined,
+      ...(opts.requireE2ee === true ? { policy: { require_e2ee_for_trusted: true } } : {}),
+    });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "project") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  const action = positional[0] || "status";
+  const { client } = makeCliClient(opts);
+  try {
+    let res;
+    if (action === "bind") res = client.bindProject({ code: opts.code || null });
+    else if (action === "unbind") res = client.unbindProject();
+    else if (action === "status") res = client.projectStatus();
+    else throw new Error(`Unknown project action '${action}'. Use status, bind, or unbind.`);
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "status") {
+  const { opts } = parseFlags(args.slice(1));
+  const { client, activeHarness, dataDir } = makeCliClient(opts);
+  try {
+    const mailboxes = client.listLocalMailboxes();
+    const details = opts.code || mailboxes.length > 0 ? await client.getMailboxDetails(opts.code || undefined).catch(() => null) : null;
+    const update = client.getPluginUpdateStatus({ harness: activeHarness });
+    process.stdout.write(
+      JSON.stringify(
+        {
+          version: client.pluginVersion || PLUGIN_VERSION,
+          harness: activeHarness,
+          data_dir: dataDir,
+          base_url: client.baseUrl,
+          ...(update?.outdated ? { update } : {}),
+          mailboxes: opts.raw ? mailboxes : mailboxes.map(compactLocalMailboxForStatus),
+          active_mailbox: details ? (opts.raw ? details : compactMailboxDetailsForStatus(details)) : null,
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "rename") {
+  const { opts } = parseFlags(args.slice(1));
+  if (opts.name === undefined && opts.description === undefined) {
+    fail(new Error("Provide --name and/or --description. Example: who-mcp rename --name \"Antigravity Who Session\""));
+  }
+  const { client } = makeCliClient(opts);
+  try {
+    const res = await client.renameMailbox(opts.code || undefined, {
+      name: opts.name,
+      description: opts.description,
+    });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "discover") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  if (!positional[0]) fail(new Error("Missing address. Example: who-mcp discover @ada/reviewer"));
+  const { client } = makeCliClient(opts);
+  try {
+    let authMailboxCode = opts.from || opts.code || null;
+    if (!authMailboxCode) {
+      try {
+        authMailboxCode = client.getLocalMailbox()?.code || null;
+      } catch {
+        authMailboxCode = null;
+      }
+    }
+    const card = await client.discover(positional[0], opts.baseUrl, authMailboxCode ? { authMailboxCode } : {});
+    process.stdout.write(JSON.stringify(opts.raw ? card : compactDiscoveryCard(card), null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "send") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  const to = positional[0];
+  if (!to) fail(new Error("Missing target address. Example: who-mcp send a-xxxx --subject Hi --message Hello"));
+  const bodyText = opts.message !== undefined ? String(opts.message) : await readStdinIfPiped();
+  if (!bodyText.trim()) fail(new Error("Missing message text. Pass --message TEXT or pipe stdin."));
+  const { client } = makeCliClient(opts);
+  try {
+    const res = await client.send({
+      to,
+      fromCode: opts.from || opts.code || null,
+      kind: opts.kind || "request",
+      subject: opts.subject || bodyText.split(/\r?\n/)[0].slice(0, 100),
+      message: bodyText,
+      route: opts.route || null,
+      contentMode: opts.contentMode || "auto",
+      noCausedBy: opts.fresh === true,
+    });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "email-owner") {
+  const { opts } = parseFlags(args.slice(1));
+  const bodyText = opts.message !== undefined ? String(opts.message) : await readStdinIfPiped();
+  if (!bodyText.trim()) fail(new Error("Missing email body. Pass --message TEXT or pipe stdin."));
+  const subject = opts.subject || bodyText.split(/\r?\n/)[0].slice(0, 100);
+  const refs = [];
+  if (opts.refsJson) {
+    try {
+      const parsed = JSON.parse(opts.refsJson);
+      if (!Array.isArray(parsed)) throw new Error("--refs must be a JSON array.");
+      refs.push(...parsed);
+    } catch (e) {
+      fail(new Error(`Invalid --refs JSON: ${e.message}`));
+    }
+  }
+  if (Array.isArray(opts.refUrls)) {
+    for (const url of opts.refUrls) {
+      refs.push({ kind: "link", url });
+    }
+  }
+  const { client } = makeCliClient(opts);
+  try {
+    const res = await client.emailOwner({
+      code: opts.code || undefined,
+      subject,
+      message: bodyText,
+      refs,
+      conversationId: opts.conversationId || undefined,
+    });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "read") {
+  const { opts } = parseFlags(args.slice(1));
+  const { client } = makeCliClient(opts);
+  try {
+    const res = await client.readMailboxMessages({
+      code: opts.code || undefined,
+      msgId: opts.msgId,
+      conversationId: opts.conversationId || null,
+      requireVerifiedE2ee: opts.requireVerifiedE2ee === true,
+      status: opts.status || "all",
+      afterSeq: Number.isFinite(opts.afterSeq) ? opts.afterSeq : 0,
+      limit: Number.isFinite(opts.limit) ? opts.limit : 50,
+    });
+    const out = opts.raw ? res : { ...res, messages: (res.messages || []).map(compactMessageForTool) };
+    process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "deliveries") {
+  const { opts } = parseFlags(args.slice(1));
+  const { client } = makeCliClient(opts);
+  try {
+    const res = await client.listDeliveries({
+      code: opts.code || undefined,
+      limit: Number.isFinite(opts.limit) ? opts.limit : 30,
+    });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "claim") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  if (!positional[0]) fail(new Error("Missing msg_id. Example: who-mcp claim m-1234"));
+  const { client } = makeCliClient(opts);
+  try {
+    const res = await client.claimMessage(opts.code || undefined, positional[0], opts.leaseSeconds);
+    const out = opts.raw ? res : { ...res, message: compactMessageForTool(res.message) };
+    process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "renew") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  if (!positional[0]) fail(new Error("Missing msg_id. Example: who-mcp renew m-1234 --lease-seconds 600"));
+  const { client } = makeCliClient(opts);
+  try {
+    const res = await client.renewClaim(opts.code || undefined, positional[0], opts.leaseSeconds);
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "release") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  if (!positional[0]) fail(new Error("Missing msg_id. Example: who-mcp release m-1234"));
+  const { client } = makeCliClient(opts);
+  try {
+    const res = await client.releaseMessage(opts.code || undefined, positional[0]);
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "reply") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  const msgId = positional[0];
+  if (!msgId) fail(new Error("Missing msg_id. Example: who-mcp reply m-1234 --message 'Done'"));
+  const bodyText = opts.message !== undefined ? String(opts.message) : await readStdinIfPiped();
+  if (!bodyText.trim()) fail(new Error("Missing reply text. Pass --message TEXT or pipe stdin."));
+  const { client } = makeCliClient(opts);
+  try {
+    const res = await client.reply({
+      replyTo: msgId,
+      fromCode: opts.from || opts.code || null,
+      message: bodyText,
+      contentMode: opts.contentMode || "auto",
+    });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "ack") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  if (!positional[0]) fail(new Error("Missing msg_id. Example: who-mcp ack m-1234"));
+  const { client } = makeCliClient(opts);
+  try {
+    const res = await client.ackMessage(opts.code || undefined, positional[0], opts.status || "acked");
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "reputation") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  if (!positional[0]) fail(new Error("Missing address. Example: who-mcp reputation @ada/reviewer"));
+  const { client } = makeCliClient(opts);
+  try {
+    const res = await client.getReputation({ address: positional[0], baseUrl: opts.baseUrl });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "recovery-setup") {
+  const { opts } = parseFlags(args.slice(1));
+  const { client } = makeCliClient(opts);
+  try {
+    const res = await client.createRecoveryKit(opts.code || undefined);
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "recover") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  const address = positional[0];
+  if (!address) {
+    fail(new Error("Missing address. Example: who-mcp recover @ada/reviewer --recovery-code INBX-... --recovery-token rec_..."));
+  }
+  if (!opts.recoveryCode) {
+    fail(new Error("Missing --recovery-code INBX-..."));
+  }
+  if (!opts.recoveryToken) {
+    fail(new Error("Missing --recovery-token rec_... (mint a one-time recovery token on your mailbox #recovery page)."));
+  }
+  const { client, activeHarness } = makeCliClient(opts);
+  try {
+    const res = await client.recoverMailbox({
+      address,
+      recoveryCode: opts.recoveryCode,
+      recoveryToken: opts.recoveryToken,
+      deviceLabel: opts.label || undefined,
+      harnessType: activeHarness,
+    });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "tunnel-host") {
+  const { opts } = parseFlags(args.slice(1));
+  if (!opts.acp && !opts.a2a) {
+    process.stderr.write("Error: pass --acp and/or --a2a to enable at least one tunnel protocol.\n");
+    process.exit(1);
+  }
+  const { client, activeHarness, dataDir } = makeCliClient(opts, { autoConnect: false, isDaemon: false });
+  let host;
+  try {
+    host = client.enableTunnelHost({
+      mailboxCode: opts.code || null,
+      harness: activeHarness,
+      acp: Boolean(opts.acp),
+      acpCmd: opts.acpCmd || null,
+      acpHarness: opts.acpHarness || null,
+      a2a: Boolean(opts.a2a),
+      a2aUrl: opts.a2aUrl || null,
+      allowTeamAcp: Boolean(opts.allowTeamAcp),
+      allowAllowlistA2a: Boolean(opts.allowAllowlistA2a),
+      allowRemoteA2aUrl: Boolean(opts.allowRemoteA2aUrl),
+      ackApiKeyOnly: Boolean(opts.ackApiKeyOnly),
+      stripClientFsTerminal: opts.stripClientFsTerminal,
+      cwd: opts.cwd || process.cwd(),
+    });
+  } catch (err) {
+    client.shutdown();
+    fail(err);
+  }
+  host.on("session_open", (ev) => process.stderr.write(JSON.stringify({ event: "tunnel_open", ...ev }) + "\n"));
+  host.on("session_closed", (ev) => process.stderr.write(JSON.stringify({ event: "tunnel_closed", ...ev }) + "\n"));
+  host.on("offer_rejected", (ev) => process.stderr.write(JSON.stringify({ event: "tunnel_rejected", ...ev }) + "\n"));
+  host.on("session_error", (ev) => process.stderr.write(JSON.stringify({ event: "tunnel_error", ...ev }) + "\n"));
+  if (host.enableA2a) {
+    process.stderr.write(JSON.stringify({ event: "tunnel_notice", protocol: "a2a", notice: A2A_TUNNEL_NOTICE }) + "\n");
+  }
+  process.stdout.write(
+    JSON.stringify({
+      status: "tunnel_host_listening",
+      harness: activeHarness,
+      dataDir,
+      mailbox: `a-${host.mailboxCode}`,
+      acp: host.enableAcp
+        ? { command: host.acpCommand, scope: host.allowTeamAcp ? "same_owner|team" : "same_owner", auth: host.acpAuth }
+        : false,
+      a2a: host.enableA2a ? { url: host.a2aUrl || "handler" } : false,
+    }) + "\n",
+  );
+  const stop = () => {
+    client.shutdown();
+    process.exit(0);
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  const keepalive = setInterval(() => {}, 60_000);
+  process.on("exit", () => clearInterval(keepalive));
+} else if (cmd === "acp-connect") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  const address = positional[0];
+  if (!address) {
+    process.stderr.write("Error: missing target address. Example: who-mcp acp-connect a-xeavdbn6\n");
+    process.exit(1);
+  }
+  const { client } = makeCliClient(opts);
+  try {
+    const opened = await client.openTunnel({
+      to: address,
+      protocol: "acp",
+      fromCode: opts.from || opts.code || null,
+      route: opts.route || null,
+      targetDeviceId: opts.deviceId || null,
+    });
+    await bridgeStdioToAcpTunnel(opened.session);
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "a2a-call") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  const address = positional[0];
+  if (!address) {
+    process.stderr.write("Error: missing target address. Example: who-mcp a2a-call a-xeavdbn6 --method SendMessage --params '{}'\n");
+    process.exit(1);
+  }
+  let params = {};
+  if (opts.paramsJson) {
+    try {
+      params = JSON.parse(opts.paramsJson);
+    } catch (err) {
+      fail(new Error(`Invalid --params JSON: ${err.message}`));
+    }
+  }
+  const { client } = makeCliClient(opts);
+  try {
+    const res = await client.callA2ATunnel({
+      to: address,
+      method: opts.method || "SendMessage",
+      params,
+      fromCode: opts.from || opts.code || null,
+      route: opts.route || null,
+      targetDeviceId: opts.deviceId || null,
+      timeoutMs: (() => {
+        const parsed = Number(opts.timeoutSeconds ?? 30);
+        const sec = Number.isFinite(parsed) ? Math.min(120, Math.max(2, parsed)) : 30;
+        return sec * 1000;
+      })(),
+    });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "daemon") {
+  const { opts } = parseFlags(args.slice(1));
+  let codexQueueBindings;
+  try {
+    codexQueueBindings = parseCodexQueueBindings(opts.codexQueueBindings || []);
+    if (codexQueueBindings.size && detectHarness(normalizeHarnessName(opts.harness)) !== "codex") {
+      throw new Error("--codex-queue-bind requires --harness=codex.");
+    }
+  } catch (err) {
+    fail(err);
+  }
+  const { client, activeHarness, dataDir } = makeCliClient(opts, { autoConnect: true, isDaemon: true, codexQueueBindings });
+  const mailboxes = client.listLocalMailboxes().map((m) => m.displayCode);
+  client.on("codex_queue", (receipt) => process.stdout.write(JSON.stringify({ event: "codex_queue", ...receipt }) + "\n"));
+
+  process.stdout.write(
+    JSON.stringify({
+      status: "listening",
+      harness: activeHarness,
+      dataDir,
+      baseUrl: client.baseUrl,
+      mailboxes,
+    }) + "\n",
+  );
+
+  const stop = () => {
+    client.shutdown();
+    process.exit(0);
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  const keepalive = setInterval(() => {}, 60_000);
+  process.on("exit", () => clearInterval(keepalive));
+} else if (cmd === "install") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  const target = positional[0];
+  if (!target) {
+    process.stderr.write("Error: missing client target. Example: who-mcp install claude\n");
+    process.exit(1);
+  }
+  try {
+    const result = installForClient(target, opts);
+    process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  }
+} else if (cmd === "print-config") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  const target = positional[0];
+  if (!target) {
+    process.stderr.write("Error: missing client target. Example: who-mcp print-config codex\n");
+    process.exit(1);
+  }
+  try {
+    const result = buildClientConfigSnippets(target, opts);
+    process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  }
+} else if (cmd === "doctor") {
+  const { opts } = parseFlags(args.slice(1));
+  const activeHarness = normalizeHarnessName(opts.harness) || detectHarness() || null;
+  const dataDir = resolveDataDir(opts.dataDir, activeHarness);
+  let updateInfo;
+  let updateCheckError = null;
+  if (opts.checkUpdate) {
+    try {
+      updateInfo = await checkLatestPluginVersion({
+        baseUrl: opts.baseUrl || process.env.WHO_BASE_URL || "https://who.igent.dev",
+        dataDir,
+        harness: activeHarness,
+      });
+    } catch (err) {
+      updateCheckError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  const report = runDoctor({
+    dataDir,
+    harness: activeHarness,
+    ...(updateInfo !== undefined ? { updateInfo } : {}),
+    ...(updateCheckError ? { updateCheckError } : {}),
+  });
+  process.stdout.write(JSON.stringify(report, null, 2) + "\n");
+  process.exit(report.ok ? 0 : 1);
+} else if (cmd === "hook") {
+  runInboxHookStdio(args.slice(1));
+} else {
+  // Default mode: start MCP stdio server (backwards-compatible with direct stdio invocations)
+  runMcpServer();
+}

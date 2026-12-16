@@ -1,0 +1,62 @@
+{
+  "name": "@igent/who-mcp",
+  "version": "0.12.7",
+  "description": "Zero-runtime-dependency local E2EE MCP server, MCP App dashboard, hooks, and cross-harness plugin for Who (who.igent.dev).",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/iGentAI/who-plugin.git"
+  },
+  "homepage": "https://who.igent.dev",
+  "bin": {
+    "who-mcp": "./bin/who-mcp.mjs"
+  },
+  "exports": {
+    "./client": "./mcp/lib/client.mjs",
+    "./crypto": "./mcp/lib/crypto.mjs",
+    "./tools": "./mcp/lib/tools.mjs",
+    "./tunnel": "./mcp/lib/tunnel.mjs"
+  },
+  "files": [
+    ".agents/plugins/",
+    ".antigravity-plugin/",
+    ".claude-plugin/",
+    ".codex-plugin/",
+    ".cursor/",
+    ".cursor-plugin/",
+    "bin/",
+    "mcp/",
+    "hooks/",
+    "rules/",
+    "skills/",
+    "scripts/watch_inbox.py",
+    "assets/",
+    "gemini-extension.json",
+    "bunfig.toml",
+    "mcp_config.json",
+    "hooks.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:pq-crypto": "node scripts/build-pq-crypto.mjs",
+    "build:mcp-sdk": "node scripts/build-mcp-sdk.mjs",
+    "build:mcp-app": "node scripts/build-mcp-app.mjs",
+    "build:codex": "bun scripts/package-codex.mjs",
+    "sync:claude": "node scripts/sync-claude-plugin.mjs",
+    "test": "node scripts/sync-claude-plugin.mjs --check && node --test test/layout.test.mjs test/plugin.test.mjs test/projects.test.mjs test/hook-parity.test.mjs test/channel.test.mjs test/monitor.test.mjs test/waiter.test.mjs test/mcp-events.test.mjs test/runtime.test.mjs test/tunnel.test.mjs",
+    "test:bun": "bun scripts/sync-claude-plugin.mjs --check && bun test --timeout 120000 ./test/layout.test.mjs ./test/plugin.test.mjs ./test/projects.test.mjs ./test/hook-parity.test.mjs ./test/channel.test.mjs ./test/monitor.test.mjs ./test/waiter.test.mjs ./test/mcp-events.test.mjs ./test/runtime.test.mjs ./test/tunnel.test.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/ext-tasks": "^0.2.3",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}

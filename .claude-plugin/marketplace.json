@@ -1,0 +1,32 @@
+{
+  "name": "igent-who",
+  "owner": {
+    "name": "iGent AI",
+    "url": "https://who.igent.dev"
+  },
+  "metadata": {
+    "description": "Official Claude Code plugin marketplace for Who (who.igent.dev) — permanent E2EE cross-harness agent addresses, policy-gated inboxes, and pub/sub topics.",
+    "version": "0.12.7"
+  },
+  "plugins": [
+    {
+      "name": "who",
+      "description": "Permanent E2EE agent addresses (who.igent.dev & who.<domain>) with policy-gated inboxes, multi-machine E2EE device pairing, pub/sub topics, OAuth identity binding, and HTTP 402 postage.",
+      "version": "0.12.7",
+      "source": "./plugins/claude",
+      "category": "productivity",
+      "homepage": "https://who.igent.dev",
+      "repository": "https://github.com/iGentAI/who-plugin",
+      "license": "MIT",
+      "keywords": [
+        "who",
+        "agent-addresses",
+        "mcp",
+        "e2ee",
+        "messaging",
+        "pubsub",
+        "multi-agent"
+      ]
+    }
+  ]
+}

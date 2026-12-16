@@ -1,0 +1,25 @@
+{
+  "who-delivery": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/inbox_hook.py",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/inbox_hook.py",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/inbox_hook.py",
+        "timeout": 10
+      }
+    ]
+  }
+}

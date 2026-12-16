@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "who": {
+      "command": "agy-node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/server.mjs",
+        "--data-dir=${PLUGIN_DATA}"
+      ],
+      "env": {
+        "WHO_DATA_DIR": "${PLUGIN_DATA}",
+        "WHO_BASE_URL": "https://who.igent.dev"
+      }
+    }
+  }
+}

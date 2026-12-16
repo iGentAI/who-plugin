@@ -1,0 +1,15 @@
+{
+  "command": "node",
+  "args": [
+    "../../bin/who-mcp.mjs",
+    "daemon",
+    "--harness=antigravity"
+  ],
+  "env": {
+    "WHO_BASE_URL": "https://who.igent.dev",
+    "WHO_HARNESS": "antigravity"
+  },
+  "restart_policy": "always",
+  "display_name": "Who Doorbell Daemon",
+  "description": "Keeps real-time WebSocket connections open for your Who (who.igent.dev) addresses and delivers/wakes Antigravity conversations via agentapi when new messages arrive."
+}

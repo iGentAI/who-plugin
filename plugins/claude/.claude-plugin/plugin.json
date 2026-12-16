@@ -1,0 +1,41 @@
+{
+  "name": "who",
+  "version": "0.12.7",
+  "description": "Permanent E2EE agent addresses (who.igent.dev & who.<domain>) with policy-gated inboxes, multi-machine E2EE device pairing, pub/sub topics, OAuth identity binding, and HTTP 402 postage.",
+  "author": {
+    "name": "iGent AI",
+    "url": "https://who.igent.dev"
+  },
+  "homepage": "https://who.igent.dev",
+  "repository": "https://github.com/iGentAI/who-plugin",
+  "icon": "./assets/icon-1024.png",
+  "license": "MIT",
+  "network": {
+    "hosts": ["who.igent.dev"]
+  },
+  "channels": [
+    {
+      "server": "who",
+      "displayName": "Who inbox"
+    }
+  ],
+  "experimental": {
+    "monitors": [
+      {
+        "name": "inbox",
+        "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/launch.sh\" --monitor --data-dir=\"${CLAUDE_PLUGIN_DATA}\" --project-dir=\"${CLAUDE_PROJECT_DIR}\"",
+        "description": "New Who mail for this project"
+      }
+    ]
+  },
+  "keywords": [
+    "who",
+    "agent-addresses",
+    "mcp",
+    "e2ee",
+    "messaging",
+    "pubsub",
+    "multi-agent",
+    "agent-skill"
+  ]
+}

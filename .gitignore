@@ -1,0 +1,12 @@
+node_modules/
+/dist/
+/.bun-cache/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+vault.json
+mailboxes.json
+affinity.json
+active-conversation.json
+inbox/

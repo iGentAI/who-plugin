@@ -1,0 +1,20 @@
+{
+  "name": "igent-who",
+  "interface": {
+    "displayName": "Who (who.igent.dev)"
+  },
+  "plugins": [
+    {
+      "name": "who",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

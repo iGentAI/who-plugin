@@ -1,0 +1,73 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: npm ci
+      # Includes `node scripts/sync-claude-plugin.mjs --check`: plugins/claude must match the root.
+      - name: Test on Node
+        run: npm test
+      - name: Test on Bun
+        run: npm run test:bun
+
+  codex-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Build and validate universal remote OpenAI package
+        run: |
+          node scripts/package-codex.mjs --remote --out dist/who-openai-remote
+          node scripts/test-codex-package.mjs dist/who-openai-remote
+      - name: Build Codex package
+        run: bun scripts/package-codex.mjs --out dist/who-codex
+      - name: Smoke test package with an empty PATH
+        run: node scripts/test-codex-package.mjs dist/who-codex
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: codex-go/go.mod
+          cache-dependency-path: codex-go/go.sum
+      - name: Build and smoke test the hook-free Go package
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd codex-go && go vet ./... && go test -v -race ./...)
+          node scripts/package-codex.mjs --public --out dist/who-codex-go
+          node scripts/test-codex-package.mjs dist/who-codex-go

@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "who": {
+      "command": "bun",
+      "args": [
+        "--no-env-file",
+        "--config=${CLAUDE_PLUGIN_ROOT}/bunfig.toml",
+        "${CLAUDE_PLUGIN_ROOT}/mcp/server.mjs",
+        "--harness=claude-code"
+      ],
+      "env": {
+        "WHO_BASE_URL": "https://who.igent.dev",
+        "WHO_HARNESS": "claude-code",
+        "WHO_DATA_DIR": "${CLAUDE_PLUGIN_DATA}"
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+#!/bin/sh
+# who-mcp for the Claude Code plugin: Claude Code puts this folder on its Bash tool's PATH.
+# Runs bin/who-mcp.mjs with Bun (the plugin's runtime) or Node, whichever is installed.
+export WHO_HARNESS="${WHO_HARNESS:-claude-code}"
+bin_dir=${0%/*}
+[ "$bin_dir" = "$0" ] && bin_dir=.
+script="$bin_dir/who-mcp.mjs"
+if command -v bun >/dev/null 2>&1; then
+  exec bun --no-env-file "--config=$bin_dir/../bunfig.toml" "$script" "$@"
+fi
+for candidate in "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bun.exe"; do
+  [ -x "$candidate" ] && exec "$candidate" --no-env-file "--config=$bin_dir/../bunfig.toml" "$script" "$@"
+done
+if command -v node >/dev/null 2>&1; then
+  exec node "$script" "$@"
+fi
+echo "who-mcp needs Bun (https://bun.sh) or Node.js 20+." >&2
+exit 127

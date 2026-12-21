@@ -163,6 +163,17 @@ export const TOOL_DEFINITIONS = [
           description:
             "Make the new mailbox this project's address (default mailbox here; its mail reaches only this project's sessions). Defaults to true when this session's project has no address yet; pass true to replace the project's current address.",
         },
+        wake_webhook_url: {
+          type: "string",
+          description:
+            "Optional HTTPS outbound wake webhook URL to attach as a pending one-time owner approval on the claim link (never activates until owner confirms; no .well-known file needed).",
+        },
+        wake_webhook_metadata_only: {
+          type: "boolean",
+          default: true,
+          description:
+            "When wake_webhook_url is set, send only metadata ({ event, mailbox_code, msg_id, ... }) with zero bodies or ciphertext (default true).",
+        },
       },
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
@@ -444,6 +455,7 @@ export const TOOL_DEFINITIONS = [
         disable_agent_email_owner: { type: "boolean", description: "Set true to disable agent-initiated outbound emails to the mailbox owner (cannot re-enable without Human OAuth)." },
         disable_e2ee_ai_classify: { type: "boolean", description: "Set true to disable opt-in E2EE AI classification callbacks (cannot re-enable without direct-owner Human OAuth)." },
         disable_tunnels: { type: "boolean", description: "Set true to disable live E2EE ACP and A2A tunneling on this mailbox (cannot re-enable without Human OAuth)." },
+        disable_webhook: { type: "boolean", description: "Set true to disable the configured outbound wake webhook URL (cannot re-enable without direct-owner Human OAuth approval)." },
       },
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -492,12 +504,12 @@ export const TOOL_DEFINITIONS = [
   {
     name: "inbox_propose",
     description:
-      "Propose a human-presence policy change (e.g. add_allowlist, approve_quarantine) and return a one-click OAuth approval URL for the user.",
+      "Propose a human-presence policy change (e.g. add_allowlist, approve_quarantine, approve_outbound, set_wake_webhook) and return a one-click OAuth approval URL for the owner. For set_wake_webhook pass payload { webhook_url, metadata_only?: true }.",
     inputSchema: {
       type: "object",
       properties: {
         mailbox_code: { type: "string" },
-        kind: { type: "string", enum: ["approve_quarantine", "add_allowlist", "approve_outbound", "update_policy"] },
+        kind: { type: "string", enum: ["approve_quarantine", "add_allowlist", "approve_outbound", "update_policy", "set_wake_webhook"] },
         payload: { type: "object" },
       },
       required: ["kind", "payload"],
@@ -1236,6 +1248,14 @@ export async function handleToolCall(client, name, rawArgs, { emitProgress, task
         pinnedConversationId: args.pinned_conversation_id,
         bindProject: typeof args.bind_project === "boolean" ? args.bind_project : undefined,
         ...(args.require_e2ee_for_trusted === true ? { policy: { require_e2ee_for_trusted: true } } : {}),
+        ...(typeof args.wake_webhook_url === "string" && args.wake_webhook_url.trim()
+          ? {
+              proposedWakeWebhook: {
+                webhookUrl: args.wake_webhook_url.trim(),
+                metadataOnly: args.wake_webhook_metadata_only !== false,
+              },
+            }
+          : {}),
       });
       return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
     }
@@ -1501,6 +1521,7 @@ export async function handleToolCall(client, name, rawArgs, { emitProgress, task
         disableAgentEmailOwner: args.disable_agent_email_owner,
         disableE2eeAiClassify: args.disable_e2ee_ai_classify,
         disableTunnels: args.disable_tunnels,
+        disableWebhook: args.disable_webhook,
       });
       return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
     }

@@ -17,7 +17,7 @@ import path from "node:path";
 import { normalizeHarnessName } from "./crypto.mjs";
 import { atomicWriteJson, readJsonOrDefault } from "./fsutil.mjs";
 
-export const PLUGIN_VERSION = "0.12.7";
+export const PLUGIN_VERSION = "0.12.8";
 export const PLUGIN_REPOSITORY_URL = "https://github.com/iGentAI/who-plugin";
 export const UPDATE_CACHE_FILENAME = "plugin-update.json";
 export const UPDATE_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;

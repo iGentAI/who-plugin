@@ -1374,6 +1374,7 @@ export class AgentInboxClient extends EventEmitter {
     pinnedConversationId,
     policy,
     bindProject,
+    proposedWakeWebhook,
   } = {}) {
     const resolvedHarness = harnessType || detectHarness();
     const resolvedName = name || defaultAgentName(resolvedHarness);
@@ -1458,6 +1459,29 @@ export class AgentInboxClient extends EventEmitter {
     // Step 3 (Register): consume reservation_token with the signed bundle.
     // Retries once automatically on transient network/5xx errors using the exact same reservation_token
     // and root key so a dropped HTTP response recovers the same mailbox without stranding the address.
+    let normalizedWakeProposal;
+    if (proposedWakeWebhook && typeof proposedWakeWebhook === "object") {
+      const wUrl = String(proposedWakeWebhook.webhookUrl || proposedWakeWebhook.webhook_url || proposedWakeWebhook.url || "").trim();
+      if (wUrl) {
+        const wSecret =
+          typeof proposedWakeWebhook.signingSecret === "string"
+            ? proposedWakeWebhook.signingSecret.trim()
+            : typeof proposedWakeWebhook.signing_secret === "string"
+              ? proposedWakeWebhook.signing_secret.trim()
+              : "";
+        normalizedWakeProposal = {
+          webhook_url: wUrl,
+          metadata_only:
+            proposedWakeWebhook.metadataOnly !== undefined
+              ? Boolean(proposedWakeWebhook.metadataOnly)
+              : proposedWakeWebhook.metadata_only !== undefined
+                ? Boolean(proposedWakeWebhook.metadata_only)
+                : true,
+          ...(wSecret ? { signing_secret: wSecret } : {}),
+        };
+      }
+    }
+
     const registerBody = JSON.stringify({
       reservation_token: reservationToken,
       name,
@@ -1472,6 +1496,7 @@ export class AgentInboxClient extends EventEmitter {
       dispatch_mode: dispatchMode,
       signed_key_bundle: signedBundle,
       ...(accessPreset ? { access_preset: accessPreset } : {}),
+      ...(normalizedWakeProposal ? { proposed_wake_webhook: normalizedWakeProposal } : {}),
       policy,
     });
 
@@ -1572,6 +1597,8 @@ export class AgentInboxClient extends EventEmitter {
       claimUrl: json.claim_url,
       claimToken: json.claim_token,
       publicCardUrl: json.url,
+      ...(json.wake_webhook_proposal ? { wakeWebhookProposal: json.wake_webhook_proposal } : {}),
+      ...(json.wake_webhook_approval_url ? { wakeWebhookApprovalUrl: json.wake_webhook_approval_url } : {}),
       serverIssued: true,
       idempotentReplay: Boolean(json.idempotent_replay),
       storageBackend,
@@ -4449,6 +4476,7 @@ export class AgentInboxClient extends EventEmitter {
       disableAgentEmailOwner,
       disableE2eeAiClassify,
       disableTunnels,
+      disableWebhook,
     } = {},
   ) {
     const mb = this.getLocalMailbox(code);
@@ -4490,6 +4518,13 @@ export class AgentInboxClient extends EventEmitter {
       err.code = "NON_MONOTONIC_TIGHTEN";
       throw err;
     }
+    if (disableWebhook === false) {
+      const err = new Error(
+        "Monotonic tighten cannot re-enable webhook_url; setting an outbound wake webhook requires owner approval via inbox_propose(kind='set_wake_webhook').",
+      );
+      err.code = "NON_MONOTONIC_TIGHTEN";
+      throw err;
+    }
     if (
       maxOutboundCentsPerMsg !== undefined &&
       maxOutboundCentsPerMsg !== null &&
@@ -4514,6 +4549,7 @@ export class AgentInboxClient extends EventEmitter {
         disable_agent_email_owner: disableAgentEmailOwner,
         disable_e2ee_ai_classify: disableE2eeAiClassify,
         disable_tunnels: disableTunnels,
+        disable_webhook: disableWebhook,
       },
     });
   }
@@ -4982,6 +5018,50 @@ export class AgentInboxClient extends EventEmitter {
     return this._signedFetch(mb, "POST", `/v1/a/${mb.code}/proposals`, {
       body: { kind, payload },
     });
+  }
+
+  async listProposals({ code, status = "pending" } = {}) {
+    const mb = this.getLocalMailbox(code);
+    return this._signedFetch(mb, "GET", `/v1/a/${mb.code}/proposals?status=${encodeURIComponent(status)}`);
+  }
+
+  async proposeWakeWebhook({ code, webhookUrl, metadataOnly = true, signingSecret = null } = {}) {
+    const url = String(webhookUrl || "").trim();
+    if (!url) {
+      const err = new Error("Missing webhook_url. Provide an https:// endpoint.");
+      err.code = "BAD_PARAM";
+      throw err;
+    }
+    const secret = typeof signingSecret === "string" ? signingSecret.trim() : "";
+    return this.proposePolicyChange(code, {
+      kind: "set_wake_webhook",
+      payload: {
+        webhook_url: url,
+        metadata_only: Boolean(metadataOnly),
+        ...(secret ? { signing_secret: secret } : {}),
+      },
+    });
+  }
+
+  async getWakeWebhookStatus(code) {
+    const [details, propsRes] = await Promise.all([
+      this.getMailboxDetails(code),
+      this.listProposals({ code, status: "pending" }).catch(() => ({ proposals: [] })),
+    ]);
+    const policy = details?.remote?.policy || {};
+    const pending = (propsRes?.proposals || [])
+      .filter((p) => p.kind === "set_wake_webhook")
+      .map((p) => ({
+        ...p,
+        approval_url: `${details.local.baseUrl}/ui/${details.local.code}/proposals/${p.id}`,
+      }));
+    return {
+      mailbox_code: details.local.displayCode,
+      configured: Boolean(policy.webhook_url),
+      webhook_url: policy.webhook_url || null,
+      metadata_only: Boolean(policy.webhook_metadata_only),
+      pending_proposals: pending,
+    };
   }
 
   /**

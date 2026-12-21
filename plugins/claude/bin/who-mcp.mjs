@@ -6,8 +6,9 @@
  *   who-mcp [--base-url URL] [--data-dir DIR] [--harness NAME]
  *     Starts the zero-dependency MCP stdio server (default when no subcommand is given).
  *
- *   who-mcp init [--name NAME] [--description DESC] [--base-url URL] [--data-dir DIR]
+ *   who-mcp init [--name NAME] [--description DESC] [--webhook-url URL] [--webhook-full] [--signing-secret SECRET|--signing-secret-env VAR] [--base-url URL] [--data-dir DIR]
  *   who-mcp status [--code CODE]
+ *   who-mcp wake-webhook [status|propose <url>|disable] [--code CODE] [--metadata-only|--full] [--signing-secret SECRET|--signing-secret-env VAR]
  *   who-mcp project [status|bind|unbind] --project-dir DIR [--code CODE]
  *   who-mcp discover <address>
  *   who-mcp send <address> --message TEXT [--subject TEXT] [--kind request|notice] [--route ROUTE] [--from CODE] [--plaintext|--e2ee]
@@ -49,11 +50,18 @@ Usage:
       Start the local E2EE MCP stdio server.
 
   Direct Messaging CLI:
-    who-mcp init [--name NAME] [--description DESC] [--access-preset team|private|allowlist|human_approval] [--dispatch-mode MODE] [--pinned-conversation-id ID] [--require-e2ee]
+    who-mcp init [--name NAME] [--description DESC] [--access-preset team|private|allowlist|human_approval] [--dispatch-mode MODE] [--pinned-conversation-id ID] [--require-e2ee] [--webhook-url URL] [--webhook-full] [--signing-secret SECRET|--signing-secret-env VAR]
         Initialize a permanent local ML-DSA-44 and X-Wing mailbox and print its address & claim URL.
+        If --webhook-url is given, attaches a pending outbound wake webhook (metadata-only by default)
+        for one-time owner confirmation on the claim page.
 
     who-mcp status [--code CODE] [--raw]
         Show local mailboxes, addresses, devices, and remote status.
+
+    who-mcp wake-webhook [status|propose <url>|disable] [--code CODE] [--metadata-only|--full] [--signing-secret SECRET|--signing-secret-env VAR]
+        Inspect the active outbound wake webhook, propose one for one-time owner approval (returns approval_url;
+        no .well-known file needed; signs POSTs with Stripe-style X-Inbox-Signature: t=<unix>,v1=<hex>),
+        or monotonically disable the configured outbound wake webhook.
 
     who-mcp rename [--name NAME] [--description DESC] [--code CODE]
         Rename a mailbox or update its description on the server and locally.
@@ -141,7 +149,12 @@ function parseFlags(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === "--dry-run") opts.dryRun = true;
+    if (a === "--") {
+      positional.push(...argv.slice(i + 1));
+      break;
+    }
+    if (a === "-h" || a === "--help") opts.help = true;
+    else if (a === "--dry-run") opts.dryRun = true;
     else if (a === "--check-update") opts.checkUpdate = true;
     else if (a === "--no-hooks") opts.installHooks = false;
     else if (a === "--plaintext") opts.contentMode = "plaintext";
@@ -149,6 +162,14 @@ function parseFlags(argv) {
     else if (a === "--raw") opts.raw = true;
     else if (a === "--fresh" || a === "--no-caused-by") opts.fresh = true;
     else if (a === "--require-e2ee") opts.requireE2ee = true;
+    else if (a === "--webhook-full" || a === "--full") opts.webhookFull = true;
+    else if (a === "--metadata-only") opts.metadataOnly = true;
+    else if (a.startsWith("--webhook-url=")) opts.webhookUrl = a.slice("--webhook-url=".length);
+    else if (a === "--webhook-url" && argv[i + 1]) opts.webhookUrl = argv[++i];
+    else if (a.startsWith("--signing-secret=")) opts.signingSecret = a.slice("--signing-secret=".length);
+    else if (a === "--signing-secret" && argv[i + 1]) opts.signingSecret = argv[++i];
+    else if (a.startsWith("--signing-secret-env=")) opts.signingSecretEnv = a.slice("--signing-secret-env=".length);
+    else if (a === "--signing-secret-env" && argv[i + 1]) opts.signingSecretEnv = argv[++i];
     else if (a.startsWith("--access-preset=")) opts.accessPreset = a.slice("--access-preset=".length);
     else if (a === "--access-preset" && argv[i + 1]) opts.accessPreset = argv[++i];
     else if (a.startsWith("--dispatch-mode=")) opts.dispatchMode = a.slice("--dispatch-mode=".length);
@@ -298,11 +319,25 @@ function fail(err) {
 const args = process.argv.slice(2);
 const cmd = args[0];
 
-if (cmd === "-h" || cmd === "--help" || cmd === "help") {
+if (
+  cmd === "-h" ||
+  cmd === "--help" ||
+  cmd === "help" ||
+  (cmd === "hook" && (args[1] === "-h" || args[1] === "--help")) ||
+  (cmd && cmd !== "hook" && parseFlags(args.slice(1)).opts.help) ||
+  ((!cmd || cmd.startsWith("-")) && parseFlags(args).opts.help)
+) {
   process.stdout.write(USAGE);
   process.exit(0);
 } else if (cmd === "init") {
   const { opts } = parseFlags(args.slice(1));
+  let signingSecret = opts.signingSecret || null;
+  if (!signingSecret && opts.signingSecretEnv) {
+    signingSecret = process.env[opts.signingSecretEnv] || null;
+    if (!signingSecret) {
+      fail(new Error(`Environment variable '${opts.signingSecretEnv}' is not set or empty.`));
+    }
+  }
   const { client, activeHarness } = makeCliClient(opts);
   try {
     const res = await client.initMailbox({
@@ -313,7 +348,55 @@ if (cmd === "-h" || cmd === "--help" || cmd === "help") {
       pinnedConversationId: opts.pinnedConversationId || undefined,
       accessPreset: opts.accessPreset || undefined,
       ...(opts.requireE2ee === true ? { policy: { require_e2ee_for_trusted: true } } : {}),
+      ...(opts.webhookUrl
+        ? {
+            proposedWakeWebhook: {
+              webhookUrl: opts.webhookUrl,
+              metadataOnly: opts.webhookFull ? false : true,
+              ...(signingSecret ? { signingSecret } : {}),
+            },
+          }
+        : {}),
     });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "wake-webhook") {
+  const { positional, opts } = parseFlags(args.slice(1));
+  const action = positional[0] || "status";
+  const { client } = makeCliClient(opts);
+  try {
+    let res;
+    if (action === "status") {
+      res = await client.getWakeWebhookStatus(opts.code || undefined);
+    } else if (action === "propose") {
+      const targetUrl = positional[1] || opts.webhookUrl;
+      if (!targetUrl) {
+        throw new Error(
+          "Missing webhook URL. Example: who-mcp wake-webhook propose https://bot.example.com/who-wake [--metadata-only|--full] [--signing-secret-env VAR]",
+        );
+      }
+      let signingSecret = opts.signingSecret || null;
+      if (!signingSecret && opts.signingSecretEnv) {
+        signingSecret = process.env[opts.signingSecretEnv] || null;
+        if (!signingSecret) {
+          throw new Error(`Environment variable '${opts.signingSecretEnv}' is not set or empty.`);
+        }
+      }
+      res = await client.proposeWakeWebhook({
+        code: opts.code || undefined,
+        webhookUrl: targetUrl,
+        metadataOnly: opts.webhookFull ? false : true,
+        signingSecret,
+      });
+    } else if (action === "disable") {
+      res = await client.tightenPolicy(opts.code || undefined, { disableWebhook: true });
+    } else {
+      throw new Error(`Unknown wake-webhook action '${action}'. Use status, propose <url>, or disable.`);
+    }
     process.stdout.write(JSON.stringify(res, null, 2) + "\n");
   } catch (err) {
     fail(err);

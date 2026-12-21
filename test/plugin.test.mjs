@@ -5061,3 +5061,238 @@ test("Passive plugin version detection: semver, header capture, status/dashboard
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("CLI --help/-h exits cleanly without mutating state on any subcommand, and wake-webhook CLI works end-to-end", async () => {
+  const cliBin = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "bin", "who-mcp.mjs");
+  const helpDir = fs.mkdtempSync(path.join(os.tmpdir(), "who-cli-help-"));
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), "who-cli-wake-"));
+  const received = [];
+  let pendingProposal = null;
+  let configuredWebhookUrl = null;
+  let configuredMetadataOnly = false;
+  const mockUuid = "11111111-2222-4333-8444-555555555555";
+  const mockCode = codeFromUuid(mockUuid);
+  const mockDisplayCode = `a-${mockCode}`;
+
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      const body = raw ? JSON.parse(raw) : {};
+      received.push({ method: req.method, url: req.url, body });
+      res.setHeader("Content-Type", "application/json");
+      if (req.method === "POST" && req.url === "/v1/mailboxes/reserve") {
+        res.writeHead(201);
+        res.end(
+          JSON.stringify({
+            reservation_token: "rsv_cli_test_1",
+            mailbox_id: mockUuid,
+            code: mockCode,
+            display_code: mockDisplayCode,
+          }),
+        );
+        return;
+      }
+      if (req.method === "POST" && req.url === "/v1/mailboxes") {
+        if (body.proposed_wake_webhook) {
+          pendingProposal = {
+            id: "prop_init_wake_1",
+            mailbox_id: mockUuid,
+            kind: "set_wake_webhook",
+            payload: {
+              webhook_url: body.proposed_wake_webhook.webhook_url,
+              metadata_only: body.proposed_wake_webhook.metadata_only !== false,
+              has_signing_secret: Boolean(body.proposed_wake_webhook.signing_secret),
+            },
+            status: "pending",
+            created_at: Math.floor(Date.now() / 1000),
+            resolved_at: null,
+            resolved_by: null,
+          };
+        }
+        res.writeHead(201);
+        res.end(
+          JSON.stringify({
+            mailbox: {
+              id: mockUuid,
+              code: mockCode,
+              display_code: mockDisplayCode,
+              name: body.name || "CLI Bot",
+              description: body.description || "",
+              owner_handle: null,
+              policy: { webhook_url: null, webhook_metadata_only: false },
+            },
+            device: { id: body.device_id },
+            url: `http://127.0.0.1:${server.address().port}/${mockCode}`,
+            claim_token: "clm_cli_test_1",
+            claim_url: `http://127.0.0.1:${server.address().port}/claim/clm_cli_test_1`,
+            ...(pendingProposal
+              ? {
+                  wake_webhook_proposal: pendingProposal,
+                  wake_webhook_approval_url: `http://127.0.0.1:${server.address().port}/ui/${mockCode}/proposals/${pendingProposal.id}`,
+                }
+              : {}),
+          }),
+        );
+        return;
+      }
+      if (req.method === "POST" && req.url === `/v1/a/${mockCode}/proposals`) {
+        pendingProposal = {
+          id: "prop_wake_2",
+          mailbox_id: mockUuid,
+          kind: body.kind,
+          payload: {
+            webhook_url: body.payload?.webhook_url,
+            metadata_only: body.payload?.metadata_only !== false,
+            has_signing_secret: Boolean(body.payload?.signing_secret),
+          },
+          status: "pending",
+          created_at: Math.floor(Date.now() / 1000),
+          resolved_at: null,
+          resolved_by: null,
+        };
+        res.writeHead(201);
+        res.end(
+          JSON.stringify({
+            proposal: pendingProposal,
+            approval_url: `http://127.0.0.1:${server.address().port}/ui/${mockCode}/proposals/${pendingProposal.id}`,
+          }),
+        );
+        return;
+      }
+      if (req.method === "GET" && req.url.startsWith(`/v1/a/${mockCode}/proposals`)) {
+        res.writeHead(200);
+        res.end(JSON.stringify({ proposals: pendingProposal ? [pendingProposal] : [] }));
+        return;
+      }
+      if (req.method === "GET" && req.url === `/v1/a/${mockCode}`) {
+        res.writeHead(200);
+        res.end(
+          JSON.stringify({
+            code: mockDisplayCode,
+            policy: { webhook_url: configuredWebhookUrl, webhook_metadata_only: configuredMetadataOnly },
+          }),
+        );
+        return;
+      }
+      if (req.method === "POST" && req.url === `/v1/a/${mockCode}/tighten`) {
+        if (body.disable_webhook === true) configuredWebhookUrl = null;
+        res.writeHead(200);
+        res.end(JSON.stringify({ tightened: true, policy: { webhook_url: configuredWebhookUrl } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end(JSON.stringify({ error: "NOT_FOUND" }));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const runCli = (argv, extraEnv = {}) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [cliBin, ...argv], {
+        env: { ...process.env, WHO_DISABLE_KEYCHAIN: "1", ...extraEnv },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => (stdout += d));
+      child.stderr.on("data", (d) => (stderr += d));
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
+
+  try {
+    // 1. Subcommand --help / -h must print usage, exit 0, and NEVER mutate state or hit the network!
+    for (const argv of [
+      ["init", "--help", "--data-dir", helpDir, "--base-url", baseUrl],
+      ["init", "-h", "--data-dir", helpDir, "--base-url", baseUrl],
+      ["status", "--help", "--data-dir", helpDir],
+      ["wake-webhook", "--help", "--data-dir", helpDir],
+      ["wake-webhook", "propose", "--help", "--data-dir", helpDir],
+      ["send", "-h", "--data-dir", helpDir],
+      ["hook", "--help"],
+      ["--data-dir", helpDir, "--help"],
+    ]) {
+      const r = await runCli(argv);
+      assert.equal(r.status, 0, `Expected exit 0 for ${argv.join(" ")}, got ${r.status}: ${r.stderr}`);
+      assert.match(r.stdout, /Who CLI, E2EE MCP Server/, `Expected USAGE for ${argv.join(" ")}`);
+    }
+    assert.deepEqual(fs.readdirSync(helpDir), [], "Running --help on init/subcommands must NOT create any files in dataDir");
+    assert.equal(received.length, 0, "Running --help must NOT make any HTTP requests");
+
+    // 2. `--message "--help"` must NOT be hijacked as a help flag!
+    const msgHelpRun = await runCli(["send", "--data-dir", helpDir, "--message", "--help"]);
+    assert.equal(msgHelpRun.status, 1, "send without target address must fail instead of printing --help usage");
+    assert.match(msgHelpRun.stderr, /Missing target address/);
+
+    // 3. `who-mcp init --webhook-url ... --signing-secret-env ...` attaches proposed_wake_webhook cleanly
+    const initRun = await runCli(
+      [
+        "init",
+        "--data-dir",
+        runDir,
+        "--base-url",
+        baseUrl,
+        "--name",
+        "Grok Bot",
+        "--webhook-url",
+        "https://bot.example.com/who-wake",
+        "--signing-secret-env",
+        "TEST_BOT_WAKE_SECRET",
+      ],
+      { TEST_BOT_WAKE_SECRET: "whsec_env_secret_0123456789abcdef" },
+    );
+    assert.equal(initRun.status, 0, `init failed: ${initRun.stderr}`);
+    const initOut = JSON.parse(initRun.stdout);
+    assert.equal(initOut.wakeWebhookProposal?.kind, "set_wake_webhook");
+    assert.equal(initOut.wakeWebhookProposal?.payload?.webhook_url, "https://bot.example.com/who-wake");
+    const initReq = received.find((r) => r.method === "POST" && r.url === "/v1/mailboxes");
+    assert.equal(initReq?.body?.proposed_wake_webhook?.webhook_url, "https://bot.example.com/who-wake");
+    assert.equal(initReq?.body?.proposed_wake_webhook?.metadata_only, true);
+    assert.equal(initReq?.body?.proposed_wake_webhook?.signing_secret, "whsec_env_secret_0123456789abcdef");
+
+    // 4. `who-mcp wake-webhook propose`, `status`, and `disable`
+    const propRun = await runCli(
+      [
+        "wake-webhook",
+        "propose",
+        "https://bot.example.com/who-wake-v2",
+        "--data-dir",
+        runDir,
+        "--base-url",
+        baseUrl,
+        "--signing-secret-env",
+        "TEST_BOT_WAKE_SECRET",
+      ],
+      { TEST_BOT_WAKE_SECRET: "whsec_env_secret_fedcba9876543210" },
+    );
+    assert.equal(propRun.status, 0, `wake-webhook propose failed: ${propRun.stderr}`);
+    const propOut = JSON.parse(propRun.stdout);
+    assert.equal(propOut.proposal?.kind, "set_wake_webhook");
+    assert.match(propOut.approval_url, /\/ui\/.*\/proposals\/prop_wake_2$/);
+
+    configuredWebhookUrl = "https://bot.example.com/who-wake-v2";
+    configuredMetadataOnly = true;
+    const statusRun = await runCli(["wake-webhook", "status", "--data-dir", runDir, "--base-url", baseUrl]);
+    assert.equal(statusRun.status, 0, `wake-webhook status failed: ${statusRun.stderr}`);
+    const statusOut = JSON.parse(statusRun.stdout);
+    assert.equal(statusOut.configured, true);
+    assert.equal(statusOut.webhook_url, "https://bot.example.com/who-wake-v2");
+    assert.equal(statusOut.metadata_only, true);
+    assert.equal(statusOut.pending_proposals.length, 1);
+
+    const disableRun = await runCli(["wake-webhook", "disable", "--data-dir", runDir, "--base-url", baseUrl]);
+    assert.equal(disableRun.status, 0, `wake-webhook disable failed: ${disableRun.stderr}`);
+    const disableOut = JSON.parse(disableRun.stdout);
+    assert.equal(disableOut.tightened, true);
+    assert.equal(disableOut.policy.webhook_url, null);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(helpDir, { recursive: true, force: true });
+    fs.rmSync(runDir, { recursive: true, force: true });
+  }
+});

@@ -118,7 +118,8 @@ interface MailboxItem {
   short_code: string;
   url: string;
   alias?: string | null;
-  claim_url?: string | null;
+  claimed?: boolean;
+  claim_pending?: boolean;
   name: string;
   owner?: string | null;
   orgs?: string[];
@@ -329,9 +330,10 @@ function framePeerMessageForModel(opts: {
 }
 
 const app = new App(
-  { name: "Who", version: "0.12.11" },
+  { name: "Who", version: "0.12.12" },
   { availableDisplayModes: ["inline", "fullscreen"] },
 );
+const sessionClaimUrls: Record<string, string> = {};
 
 function render(): void {
   if (!currentSnapshot) {
@@ -408,7 +410,7 @@ function render(): void {
         </div>
         ${active.error ? `<div class="banner error">Could not refresh inbox from server: ${esc(active.error)}</div>` : ""}
         <div class="actions">
-          ${active.claim_url && !active.owner ? `<button data-open="${esc(active.claim_url)}">Claim Address ↗</button>` : ""}
+          ${sessionClaimUrls[active.short_code] && !active.owner ? `<button data-open="${esc(sessionClaimUrls[active.short_code])}">Claim Address ↗</button>` : ""}
           ${isPaused ? `<button data-open="${esc(active.url)}">Resume in Settings ↗</button>` : ""}
           <button class="${active.owner && !isPaused ? "" : "secondary"}" data-copy="${esc(active.url)}">Copy Address</button>
           <button class="secondary" data-open="${esc(currentSnapshot.base_url)}/app?mailbox=${esc(active.short_code)}">Open Web App ↗</button>
@@ -731,11 +733,35 @@ function bindHandlers(active: MailboxItem | null): void {
   root.querySelectorAll<HTMLButtonElement>("[data-init-first]").forEach((btn) => {
     btn.onclick = async () => {
       btn.disabled = true;
-      await runToolAction(
-        "inbox_init_mailbox",
-        { name: "My Agent" },
-        "Created your first Who address — click Claim Address to link it to your account.",
-      );
+      try {
+        const res = await app.callServerTool({
+          name: "inbox_init_mailbox",
+          arguments: { name: "My Agent" },
+        });
+        const toolErr = extractToolError(res);
+        if (toolErr) {
+          setBanner(`Action failed (inbox_init_mailbox): ${toolErr}`, true);
+          render();
+          return;
+        }
+        const firstText = res.content?.find((c) => c.type === "text") as { text?: string } | undefined;
+        if (firstText?.text) {
+          try {
+            const parsed = JSON.parse(firstText.text);
+            const shortCode = parsed?.mailbox?.code;
+            if (shortCode && typeof parsed?.claimUrl === "string" && parsed.claimUrl) {
+              sessionClaimUrls[shortCode] = parsed.claimUrl;
+            }
+          } catch {
+            // ignore
+          }
+        }
+        setBanner("Created your first Who address — click Claim Address to link it to your account.", false);
+        await refreshSnapshot();
+      } catch (err) {
+        setBanner(`Action failed (inbox_init_mailbox): ${err instanceof Error ? err.message : String(err)}`, true);
+        render();
+      }
     };
   });
   root.querySelectorAll<HTMLDetailsElement>("details.drawer[data-drawer-code]").forEach((d) => {

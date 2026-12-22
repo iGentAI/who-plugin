@@ -54,10 +54,19 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 const python = process.platform === "win32" ? "python" : "python3";
 process.env.WHO_DISABLE_KEYCHAIN = "1";
 
-// Prevent tests running inside Antigravity from accidentally invoking the live agentapi / Language Server!
-delete process.env.ANTIGRAVITY_AGENTAPI_EXE;
-delete process.env.ANTIGRAVITY_LS_ADDRESS;
-delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+// Prevent host harness env vars (Antigravity, Grok Bot, Cursor, etc.) from leaking into tests!
+for (const k of Object.keys(process.env)) {
+  if (
+    k.startsWith("ANTIGRAVITY_") ||
+    k.startsWith("GROK_BOT_") ||
+    k.startsWith("CURSOR_") ||
+    k === "WHO_HARNESS" ||
+    k === "WHO_PROFILE" ||
+    k === "WHO_REQUIRE_EXPLICIT_MAILBOX"
+  ) {
+    delete process.env[k];
+  }
+}
 
 test("Codex queue requires a bound chat and authenticated peer and admits each notice once", async () => {
   const dataDir = makeTmpDir();
@@ -1542,7 +1551,7 @@ test("Multi-client manifests (Claude Code, Codex, Cursor, Gemini CLI, Antigravit
     assert.equal(fs.existsSync(path.join(REPO_ROOT, rel)), false, `${rel} moved out of the repository root`);
   }
 
-  // Portable Agent Plugins 1.1.0 root manifest + mcp.json + assets/icon.png (reused from assets/icon-1024.png)
+  // Portable Agent Plugins 1.1.0 root manifest + mcp.json + strict assets/ layout (ONLY assets/icon.<ext>)
   const portablePlugin = readJson("plugin.json");
   const portableMcp = readJson("mcp.json");
   const portableAllowed = new Set([
@@ -1569,16 +1578,25 @@ test("Multi-client manifests (Claude Code, Codex, Cursor, Gemini CLI, Antigravit
   assert.equal(portableMcp.$schema, "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json");
   assert.deepEqual(Object.keys(portableMcp).sort(), ["$schema", "mcpServers"]);
   assert.equal(portableMcp.mcpServers.who.type, "stdio");
-  assert.equal(portableMcp.mcpServers.who.command, "node");
-  assert.deepEqual(portableMcp.mcpServers.who.args, ["./mcp/server.mjs"]);
+  assert.equal(portableMcp.mcpServers.who.command, "./mcp/server.mjs");
+  assert.equal(portableMcp.mcpServers.who.args, undefined);
   assert.equal(portableMcp.mcpServers.who.env.WHO_HARNESS, undefined, "Root mcp.json must not hardcode WHO_HARNESS");
+  assert.equal(portableMcp.mcpServers.who.env.WHO_REQUIRE_EXPLICIT_MAILBOX, "1", "Root mcp.json must enforce explicit mailbox selection");
   assert.equal(portableMcp.mcpServers.who.env.PLUGIN_ROOT, undefined);
   assert.equal(portableMcp.mcpServers.who.env.PLUGIN_DATA, undefined);
-  assert.ok(fs.existsSync(path.join(REPO_ROOT, "assets", "icon.png")), "Agent Plugins 1.1.0 requires assets/icon.png");
-  assert.ok(
-    fs.readFileSync(path.join(REPO_ROOT, "assets", "icon.png")).equals(fs.readFileSync(path.join(REPO_ROOT, "assets", "icon-1024.png"))),
-    "assets/icon.png must reuse existing assets/icon-1024.png bytes",
+  if (process.platform !== "win32") {
+    assert.ok(
+      (fs.statSync(path.join(REPO_ROOT, "mcp", "server.mjs")).mode & 0o111) !== 0,
+      "mcp/server.mjs must be executable for plugin-relative ./mcp/server.mjs launch",
+    );
+  }
+  assert.deepEqual(
+    fs.readdirSync(path.join(REPO_ROOT, "assets")).filter((f) => !f.startsWith(".")).sort(),
+    ["icon.png", "icon.svg"],
+    "Agent Plugins 1.1.0 §4.3 reserves top-level assets/ strictly for icon.<ext>",
   );
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, "mcp", "assets", "icon-120.png")));
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, "mcp", "assets", "icon-256.png")));
 
   // Root hooks/hooks.json is the Gemini CLI extension's (Claude Code no longer loads the root)
   const geminiHooks = readJson("hooks/hooks.json");
@@ -1676,6 +1694,8 @@ test("Multi-client manifests (Claude Code, Codex, Cursor, Gemini CLI, Antigravit
   assert.ok(fs.existsSync(path.join(REPO_ROOT, ".cursor/rules/who.mdc")));
   assert.ok(!JSON.stringify(cursorPlugin).includes("CLAUDE_PLUGIN_ROOT"));
   assert.ok(!cursorPlugin.mcpServers.who.args.some((a) => String(a).includes("--harness=cursor")));
+  assert.deepEqual(cursorPlugin.mcpServers.who.args, ["${CURSOR_PLUGIN_ROOT}/mcp/server.mjs"]);
+  assert.equal(cursorPlugin.logo, "assets/icon.svg");
   assert.equal(cursorPlugin.mcpServers.who.env.WHO_HARNESS, undefined);
   assert.equal(cursorPlugin.mcpServers.who.env.CURSOR_PLUGIN_ROOT, "${CURSOR_PLUGIN_ROOT}");
   assert.equal(cursorHooks.version, 1);
@@ -5387,26 +5407,31 @@ test("CLI --help/-h exits cleanly without mutating state on any subcommand, and 
     assert.equal(cliStatusOut.harness, "grok-bot", "status without --harness must reflect active mailbox harnessType");
 
     // 3c. `read --new` advances local lastSeq on sequential list reads, and single `--msg-id` reads do NOT skip unread gaps!
+    //     Because this mailbox was created with --harness=grok-bot, omitting --code/--profile fails even without GROK_BOT_* env!
     mockMessages.push(
       { id: "m-seq1", seq: 1, kind: "notice", status: "available", content_mode: "plaintext", from_code: "a-peer1111", subject: "First", body_text: "One" },
       { id: "m-seq2", seq: 2, kind: "notice", status: "available", content_mode: "plaintext", from_code: "a-peer1111", subject: "Second", body_text: "Two" },
     );
+    const bareGrokRead = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "read", "--msg-id", "m-seq2"]);
+    assert.equal(bareGrokRead.status, 1, "grok-bot mailbox must require --code/--profile even with stripped GROK_BOT_* env");
+    assert.match(bareGrokRead.stderr, /\[EXPLICIT_MAILBOX_REQUIRED\]/);
+
     // Single msg-id read of seq 2 must NOT advance lastSeq past seq 1!
-    const singleRead = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "read", "--msg-id", "m-seq2"]);
+    const singleRead = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "--code", `a-${mockCode}`, "read", "--msg-id", "m-seq2"]);
     assert.equal(singleRead.status, 0, `single read failed: ${singleRead.stderr}`);
     assert.equal(JSON.parse(singleRead.stdout).messages.length, 1);
     const stateAfterSingle = JSON.parse(fs.readFileSync(path.join(runDir, "mailboxes.json"), "utf8"));
     assert.equal(stateAfterSingle.mailboxes[mockCode].lastSeq, 0, "Single --msg-id read must NOT advance lastSeq");
 
     // Sequential `read --new` returns seq 1 & 2 and advances local lastSeq to 2
-    const readNew1 = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "read", "--new"]);
+    const readNew1 = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "--code", `a-${mockCode}`, "read", "--new"]);
     assert.equal(readNew1.status, 0, `read --new #1 failed: ${readNew1.stderr}`);
     assert.deepEqual(JSON.parse(readNew1.stdout).messages.map((m) => m.id), ["m-seq1", "m-seq2"]);
     const stateAfterNew1 = JSON.parse(fs.readFileSync(path.join(runDir, "mailboxes.json"), "utf8"));
     assert.equal(stateAfterNew1.mailboxes[mockCode].lastSeq, 2, "Sequential read --new must advance local lastSeq to 2");
 
     // Second `read --new` returns [] until seq 3 arrives, then returns only seq 3!
-    const readNewEmpty = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "read", "--new"]);
+    const readNewEmpty = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "--code", `a-${mockCode}`, "read", "--new"]);
     assert.equal(readNewEmpty.status, 0);
     assert.deepEqual(JSON.parse(readNewEmpty.stdout).messages, []);
     mockMessages.push({
@@ -5419,7 +5444,7 @@ test("CLI --help/-h exits cleanly without mutating state on any subcommand, and 
       subject: "Third",
       body_text: "Three",
     });
-    const readNew2 = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "read", "--new"]);
+    const readNew2 = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "--code", `a-${mockCode}`, "read", "--new"]);
     assert.equal(readNew2.status, 0);
     assert.deepEqual(JSON.parse(readNew2.stdout).messages.map((m) => m.id), ["m-seq3"]);
     const stateAfterNew2 = JSON.parse(fs.readFileSync(path.join(runDir, "mailboxes.json"), "utf8"));
@@ -5431,6 +5456,8 @@ test("CLI --help/-h exits cleanly without mutating state on any subcommand, and 
         "wake-webhook",
         "propose",
         "https://bot.example.com/who-wake-v2",
+        "--code",
+        `a-${mockCode}`,
         "--data-dir",
         runDir,
         "--base-url",
@@ -5447,7 +5474,7 @@ test("CLI --help/-h exits cleanly without mutating state on any subcommand, and 
 
     configuredWebhookUrl = "https://bot.example.com/who-wake-v2";
     configuredMetadataOnly = true;
-    const statusRun = await runCli(["wake-webhook", "status", "--data-dir", runDir, "--base-url", baseUrl]);
+    const statusRun = await runCli(["wake-webhook", "status", "--code", `a-${mockCode}`, "--data-dir", runDir, "--base-url", baseUrl]);
     assert.equal(statusRun.status, 0, `wake-webhook status failed: ${statusRun.stderr}`);
     const statusOut = JSON.parse(statusRun.stdout);
     assert.equal(statusOut.configured, true);
@@ -5455,7 +5482,7 @@ test("CLI --help/-h exits cleanly without mutating state on any subcommand, and 
     assert.equal(statusOut.metadata_only, true);
     assert.equal(statusOut.pending_proposals.length, 1);
 
-    const disableRun = await runCli(["wake-webhook", "disable", "--data-dir", runDir, "--base-url", baseUrl]);
+    const disableRun = await runCli(["wake-webhook", "disable", "--code", `a-${mockCode}`, "--data-dir", runDir, "--base-url", baseUrl]);
     assert.equal(disableRun.status, 0, `wake-webhook disable failed: ${disableRun.stderr}`);
     const disableOut = JSON.parse(disableRun.stdout);
     assert.equal(disableOut.tightened, true);
@@ -5654,17 +5681,63 @@ test("Grok Bot strict explicit-profile / mailbox enforcement across CLI, MCP too
     const cfgOut = JSON.parse(cfgRun.stdout);
     assert.equal(cfgOut.client, "grok-bot");
     assert.equal(cfgOut.mcpJson.$schema, "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json");
+    assert.equal(cfgOut.mcpJson.mcpServers.who.env.WHO_REQUIRE_EXPLICIT_MAILBOX, "1");
+    assert.equal(cfgOut.customConnector.env.WHO_REQUIRE_EXPLICIT_MAILBOX, "1");
+    assert.ok(!JSON.stringify(cfgOut).includes("install https://github.com/iGentAI/who-plugin"));
 
-    // 2. Init FIRST mailbox with --profile chief-of-staff on Grok Bot
+    // 1b. CLI flag hygiene: invalid --profile prints clean 1-line error (no stack trace), unknown flags fail loudly,
+    //     missing flag values fail loudly, and `--message "--not-a-flag"` is accepted as a message value!
+    const badProfileRun = await runCli(["--data-dir", runDir, "--profile", "BAD NAME!", "status"]);
+    assert.equal(badProfileRun.status, 1);
+    assert.match(badProfileRun.stderr, /\[BAD_PROFILE_NAME\]/);
+    assert.doesNotMatch(badProfileRun.stderr, /\n\s+at\s+/);
+
+    const unknownFlagRun = await runCli(["--data-dir", runDir, "read", "--bogus-flag"]);
+    assert.equal(unknownFlagRun.status, 1);
+    assert.match(unknownFlagRun.stderr, /\[UNKNOWN_FLAG\]/);
+
+    const leadingUnknownFlagRun = await runCli(["--bogus-flag", "read"]);
+    assert.equal(leadingUnknownFlagRun.status, 1);
+    assert.match(leadingUnknownFlagRun.stderr, /\[UNKNOWN_FLAG\]/);
+
+    const missingValRun = await runCli(["--data-dir", runDir, "read", "--profile"]);
+    assert.equal(missingValRun.status, 1);
+    assert.match(missingValRun.stderr, /\[MISSING_FLAG_VALUE\]/);
+
+    // Direct execution of ./mcp/server.mjs from outside plugin root (os.tmpdir()) completes MCP initialize!
+    if (process.platform !== "win32") {
+      const initReq =
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "cwd-test", version: "1" } },
+        }) + "\n";
+      const directRun = spawnSync(path.join(REPO_ROOT, "mcp", "server.mjs"), ["--data-dir", runDir], {
+        cwd: os.tmpdir(),
+        env: { PATH: process.env.PATH, HOME: os.homedir(), WHO_DISABLE_KEYCHAIN: "1", WHO_REQUIRE_EXPLICIT_MAILBOX: "1" },
+        input: initReq,
+        encoding: "utf8",
+        timeout: 15_000,
+      });
+      assert.equal(directRun.status, 0, directRun.stderr);
+      const initReply = JSON.parse(directRun.stdout.trim().split("\n")[0]);
+      assert.equal(initReply.result?.serverInfo?.name, "who");
+      assert.match(initReply.result?.serverInfo?.icons?.[0]?.src || "", /^data:image\/png;base64,/);
+    }
+
+    // 2. Init FIRST mailbox with --profile chief-of-staff on Grok Bot (init returns claimUrl once)
     const init1 = await runCli(
       ["--data-dir", runDir, "--base-url", baseUrl, "init", "--profile", "chief-of-staff", "--name", "Chief of Staff"],
       grokEnv,
     );
     assert.equal(init1.status, 0, init1.stderr);
-    const mb1 = JSON.parse(init1.stdout).mailbox;
+    const init1Json = JSON.parse(init1.stdout);
+    const mb1 = init1Json.mailbox;
     assert.equal(mb1.code, bot1Code);
     assert.equal(mb1.profile, "chief-of-staff");
     assert.equal(mb1.harnessType, "grok-bot");
+    assert.match(init1Json.claimUrl || "", /\/claim\/tok_/);
 
     // 3. Even with ONLY ONE mailbox configured, CLI commands on Grok Bot MUST fail without --profile or --code/--from!
     for (const badArgs of [
@@ -5680,6 +5753,7 @@ test("Grok Bot strict explicit-profile / mailbox enforcement across CLI, MCP too
     }
 
     // 4. `status` and `profile list` succeed (metadata only, active_mailbox: null, explicit_identity_required: true)
+    //    AND `status` MUST NOT leak unclaimed `claimUrl` bearer secret!
     const statusBare = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "status"], grokEnv);
     assert.equal(statusBare.status, 0, statusBare.stderr);
     const statusBareJson = JSON.parse(statusBare.stdout);
@@ -5687,6 +5761,18 @@ test("Grok Bot strict explicit-profile / mailbox enforcement across CLI, MCP too
     assert.equal(statusBareJson.explicit_identity_required, true);
     assert.equal(statusBareJson.active_mailbox, null);
     assert.equal(statusBareJson.mailboxes[0].profile, "chief-of-staff");
+    assert.equal(statusBareJson.mailboxes[0].claimUrl, undefined, "who-mcp status must never leak unclaimed claimUrl");
+    assert.equal(statusBareJson.mailboxes[0].claimed, false);
+    assert.equal(statusBareJson.mailboxes[0].claim_pending, true);
+
+    const statusDetail = await runCli(
+      ["--data-dir", runDir, "--base-url", baseUrl, "--profile", "chief-of-staff", "status"],
+      grokEnv,
+    );
+    assert.equal(statusDetail.status, 0, statusDetail.stderr);
+    const statusDetailJson = JSON.parse(statusDetail.stdout);
+    assert.equal(statusDetailJson.active_mailbox.local.claimUrl, undefined, "Detailed status must not leak claimUrl");
+    assert.equal(statusDetailJson.active_mailbox.local.claim_pending, true);
 
     const profList = await runCli(["--data-dir", runDir, "profile", "list"], grokEnv);
     assert.equal(profList.status, 0, profList.stderr);
@@ -5774,18 +5860,98 @@ test("Grok Bot strict explicit-profile / mailbox enforcement across CLI, MCP too
       const renamedRead = await handleToolCall(grokClient, "inbox_read", { profile: "analyst" });
       assert.equal(JSON.parse(renamedRead.content[0].text).mailbox_code, `a-${bot2Code}`);
 
-      // Non-Grok-Bot harness keeps implicit single/default-mailbox behavior intact
-      const normalClient = new AgentInboxClient(runDir, {
+      // `who://mailboxes` and `inbox_status` also never leak unclaimed `claimUrl` bearer links!
+      const mbRes = JSON.parse((await handleResourceRead(grokClient, "who://mailboxes")).contents[0].text);
+      assert.equal(mbRes.mailboxes[0].claimUrl, undefined);
+      assert.equal(mbRes.mailboxes[0].claim_pending, true);
+      const mcpStatus = JSON.parse((await handleToolCall(grokClient, "inbox_status", {})).content[0].text);
+      assert.equal(mcpStatus.explicit_identity_required, true);
+      assert.equal(mcpStatus.mailboxes[0].claimUrl, undefined);
+      assert.equal(mcpStatus.mailboxes[0].claim_pending, true);
+
+      // Defense-in-depth: even if host strips GROK_BOT_* (so harness falls back to cursor/default),
+      // opening a store with grok-bot or named-profile mailboxes MUST STILL enforce EXPLICIT_MAILBOX_REQUIRED!
+      const strippedHostClient = new AgentInboxClient(runDir, {
         baseUrl,
         autoConnect: false,
         useKeychain: false,
         harness: "cursor",
       });
       try {
-        const normalRead = await handleToolCall(normalClient, "inbox_read", {});
-        assert.equal(JSON.parse(normalRead.content[0].text).mailbox_code, `a-${bot1Code}`);
+        assert.equal(strippedHostClient.effectiveRequiresExplicitIdentity(), true);
+        await assert.rejects(
+          () => handleToolCall(strippedHostClient, "inbox_read", {}),
+          (err) => err?.code === "EXPLICIT_MAILBOX_REQUIRED",
+        );
+        await assert.rejects(
+          () => handleToolCall(strippedHostClient, "inbox_dashboard", {}),
+          (err) => err?.code === "EXPLICIT_MAILBOX_REQUIRED",
+        );
+        const strippedStatus = JSON.parse((await handleToolCall(strippedHostClient, "inbox_status", {})).content[0].text);
+        assert.equal(strippedStatus.explicit_identity_required, true);
+        const strippedReadWithProfile = await handleToolCall(strippedHostClient, "inbox_read", { profile: "chief-of-staff" });
+        assert.equal(JSON.parse(strippedReadWithProfile.content[0].text).mailbox_code, `a-${bot1Code}`);
       } finally {
-        normalClient.shutdown();
+        strippedHostClient.shutdown();
+      }
+
+      // Clean non-Grok-Bot, non-profiled Cursor store keeps implicit default-mailbox behavior intact!
+      const cleanCursorDir = makeTmpDir("who-clean-cursor-");
+      try {
+        const cleanCursorInit = await runCli(
+          ["--data-dir", cleanCursorDir, "--base-url", baseUrl, "--harness", "cursor", "init", "--name", "Cursor Dev"],
+        );
+        assert.equal(cleanCursorInit.status, 0, cleanCursorInit.stderr);
+        const cursorClient = new AgentInboxClient(cleanCursorDir, {
+          baseUrl,
+          autoConnect: false,
+          useKeychain: false,
+          harness: "cursor",
+        });
+        try {
+          assert.equal(cursorClient.effectiveRequiresExplicitIdentity(), false);
+          const normalRead = await handleToolCall(cursorClient, "inbox_read", {});
+          assert.equal(JSON.parse(normalRead.content[0].text).mailbox_code, JSON.parse(cleanCursorInit.stdout).mailbox.displayCode);
+        } finally {
+          cursorClient.shutdown();
+        }
+        // And with WHO_REQUIRE_EXPLICIT_MAILBOX=1 (root mcp.json), even a single unprofiled default mailbox enforces explicit identity!
+        const forcedExplicit = await runCli(
+          ["--data-dir", cleanCursorDir, "--base-url", baseUrl, "read"],
+          { WHO_REQUIRE_EXPLICIT_MAILBOX: "1" },
+        );
+        assert.equal(forcedExplicit.status, 1);
+        assert.match(forcedExplicit.stderr, /\[EXPLICIT_MAILBOX_REQUIRED\]/);
+
+        // And with 2 unprofiled, non-grok-bot mailboxes in one store (GROK_BOT_* & WHO_REQUIRE_EXPLICIT_MAILBOX BOTH unset),
+        // unnamed calls MUST refuse with EXPLICIT_MAILBOX_REQUIRED rather than silently reading mailbox #1!
+        const stCursor = JSON.parse(fs.readFileSync(path.join(cleanCursorDir, "mailboxes.json"), "utf8"));
+        const firstCode = Object.keys(stCursor.mailboxes)[0];
+        const secondCode = firstCode === bot1Code ? bot2Code : bot1Code;
+        stCursor.mailboxes[secondCode] = {
+          ...stCursor.mailboxes[firstCode],
+          code: secondCode,
+          displayCode: `a-${secondCode}`,
+          name: "Second Unprofiled Mailbox",
+        };
+        fs.writeFileSync(path.join(cleanCursorDir, "mailboxes.json"), JSON.stringify(stCursor, null, 2));
+        const twoMbCursorClient = new AgentInboxClient(cleanCursorDir, {
+          baseUrl,
+          autoConnect: false,
+          useKeychain: false,
+          harness: "cursor",
+        });
+        try {
+          assert.equal(twoMbCursorClient.effectiveRequiresExplicitIdentity(), true);
+          await assert.rejects(
+            () => handleToolCall(twoMbCursorClient, "inbox_read", {}),
+            (err) => err?.code === "EXPLICIT_MAILBOX_REQUIRED" && err?.payload?.mailboxes?.length === 2,
+          );
+        } finally {
+          twoMbCursorClient.shutdown();
+        }
+      } finally {
+        fs.rmSync(cleanCursorDir, { recursive: true, force: true });
       }
     } finally {
       grokClient.shutdown();

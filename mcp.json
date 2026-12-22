@@ -3,12 +3,10 @@
   "mcpServers": {
     "who": {
       "type": "stdio",
-      "command": "node",
-      "args": [
-        "./mcp/server.mjs"
-      ],
+      "command": "./mcp/server.mjs",
       "env": {
-        "WHO_BASE_URL": "https://who.igent.dev"
+        "WHO_BASE_URL": "https://who.igent.dev",
+        "WHO_REQUIRE_EXPLICIT_MAILBOX": "1"
       }
     }
   }

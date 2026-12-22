@@ -16,7 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var version = "0.12.10"
+var version = "0.12.11"
 
 func main() {
 	if err := run(); err != nil {
@@ -43,14 +43,18 @@ func run() error {
 	if resolvedExe, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolvedExe
 	}
-	assets := filepath.Join(filepath.Dir(filepath.Dir(exe)), "assets")
+	pkgRoot := filepath.Dir(filepath.Dir(exe))
+	assets := filepath.Join(pkgRoot, "assets")
 	dashboard, err := os.ReadFile(filepath.Join(assets, "dashboard.html"))
 	if err != nil {
 		return fmt.Errorf("load the packaged Who dashboard: %w", err)
 	}
-	icon, err := os.ReadFile(filepath.Join(assets, "icon-120.png"))
+	icon, err := os.ReadFile(filepath.Join(pkgRoot, "mcp", "assets", "icon-120.png"))
 	if err != nil {
-		return fmt.Errorf("load the packaged Who icon: %w", err)
+		icon, err = os.ReadFile(filepath.Join(assets, "icon-120.png"))
+		if err != nil {
+			return fmt.Errorf("load the packaged Who icon: %w", err)
+		}
 	}
 	store, err := openStore(*dataDir)
 	if err != nil {

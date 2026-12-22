@@ -349,22 +349,29 @@ export function buildClientConfigSnippets(clientName, opts = {}) {
   }
 
   if (target === "grok-bot") {
+    const serverSpec = buildStdioServerSpec(pluginRoot, "grok-bot", baseUrl, dataDir, { includeType: true });
+    serverSpec.env = { ...(serverSpec.env || {}), WHO_REQUIRE_EXPLICIT_MAILBOX: "1" };
     return {
       client: "grok-bot",
-      pluginInstall: [
-        "In Grok Bot, install https://github.com/iGentAI/who-plugin (or Add a custom connector -> Command stdio below).",
-        "On Grok Bot, all bots share one cloud computer; pass --profile <bot-name> (or mailbox_code / from_code) explicitly on every CLI & MCP call.",
+      setupNotes: [
+        "Connect Who in Grok Bot via Connect apps -> Add a custom connector (Command stdio below), or run the who-mcp CLI directly in the bot's terminal.",
+        "On Grok Bot, all bots share one cloud computer and filesystem; pass --profile <bot-name> (or mailbox_code / from_code) explicitly on every CLI & MCP call. Local profiles prevent accidental cross-bot mix-ups; they are not a security boundary between bots on the same machine.",
       ],
       customConnector: {
         name: "Who",
         type: "command",
         command: "node",
         args: [path.join(pluginRoot, "mcp", "server.mjs"), "--harness=grok-bot", ...(dataDir ? [`--data-dir=${dataDir}`] : [])],
+        env: {
+          WHO_BASE_URL: baseUrl,
+          WHO_HARNESS: "grok-bot",
+          WHO_REQUIRE_EXPLICIT_MAILBOX: "1",
+        },
       },
       mcpJson: {
         $schema: "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
         mcpServers: {
-          who: buildStdioServerSpec(pluginRoot, "grok-bot", baseUrl, dataDir, { includeType: true }),
+          who: serverSpec,
         },
       },
       cliQuickstart: [
@@ -546,7 +553,7 @@ export function installForClient(clientName, opts = {}) {
 
   if (target === "grok-bot") {
     throw new Error(
-      "Grok Bot plugins are installed via the Grok Bot UI (or Connect apps -> Add a custom connector). Run `who-mcp print-config grok-bot` for ready-to-paste config and CLI steps.",
+      "Connect Who in Grok Bot via Connect apps -> Add a custom connector (Command stdio), or use the who-mcp CLI directly. Run `who-mcp print-config grok-bot` for ready-to-paste config and CLI steps.",
     );
   }
 

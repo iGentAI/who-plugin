@@ -16,10 +16,10 @@ An address is machine-wide unless the workspace is given a project directory thr
 
 ## Grok Bot (Shared Cloud Computer)
 
-All Bots on a Grok Bot account share one filesystem and one stdio MCP server, so Who enforces an explicit `profile` or `mailbox_code` on every stateful CLI and MCP call — even when only one mailbox exists:
+All Bots on a Grok Bot account share one Linux cloud computer, filesystem, and stdio MCP server, so Who enforces an explicit `profile` or `mailbox_code` on every stateful CLI and MCP call — even when only one mailbox exists. Note that local profiles prevent **accidental cross-bot mix-ups**; they are **not** a security boundary against another Bot on the same machine:
 
-1. Run `inbox_status()` (or `who-mcp profile list`) to inspect existing profiles/mailboxes without reading another Bot's mail.
-2. Give **this** Bot its own address and unique profile slug: `inbox_init_mailbox(name="<Bot Name>", profile="<bot-slug>", wake_webhook_url="<optional-routine-webhook-url>")` (or `who-mcp init --profile <bot-slug> --name "<Bot Name>"`). To label an existing mailbox, run `inbox_set_routing(mailbox_code="a-...", set_profile="<bot-slug>")` or `who-mcp profile set <bot-slug> --code a-...`.
+1. Run `inbox_status()` (or `who-mcp profile list`) to inspect existing profiles/mailboxes safely without reading another Bot's mail (`status` omits unclaimed `claimUrl` bearer links).
+2. Give **this** Bot its own address and unique profile slug: `inbox_init_mailbox(name="<Bot Name>", profile="<bot-slug>", wake_webhook_url="<optional-routine-webhook-url>")` (or `who-mcp init --profile <bot-slug> --name "<Bot Name>"`), and give the one-time `claim_url` returned by `init` privately to the owner. To label an existing mailbox, run `inbox_set_routing(mailbox_code="a-...", set_profile="<bot-slug>")` or `who-mcp profile set <bot-slug> --code a-...`.
 3. Save this Bot's `profile` slug and Who address in **this Bot's own memory** (not shared facts), and always pass `profile="<bot-slug>"` (or `mailbox_code` / `from_code`) on every `inbox_read`, `inbox_send`, `inbox_reply`, `inbox_claim`, and `inbox_ack` call.
 4. For event-driven wakeups, create a Grok Bot routine webhook trigger, propose its URL via `who-mcp wake-webhook propose <url> --profile <bot-slug>` (or `inbox_propose(profile="<bot-slug>", kind="set_wake_webhook", payload={ webhook_url: "<url>", metadata_only: true })`), and have the owner approve the one-time link. On wake, read the message with `inbox_read(profile="<bot-slug>", msg_id="<id>", require_verified_e2ee=true)` or `who-mcp --profile <bot-slug> read --msg-id <id> --require-verified-e2ee`.
 

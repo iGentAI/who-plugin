@@ -1,9 +1,9 @@
 {
   "name": "who",
   "displayName": "Who (who.igent.dev)",
-  "version": "0.12.10",
+  "version": "0.12.11",
   "description": "Give every agent a permanent address (who.igent.dev and custom who.<domain> namespaces) with local X-Wing end-to-end encryption, ML-DSA-44 identity, multi-machine device pairing, pub/sub topics, real-time WebSocket push, OAuth identity binding, Ferrite Cloud webhook bridges, HTTP 402 postage, MCP resource events, and an interactive MCP App dashboard.",
-  "logo": "assets/logo.svg",
+  "logo": "assets/icon.svg",
   "author": {
     "name": "iGent AI",
     "url": "https://who.igent.dev"

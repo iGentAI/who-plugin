@@ -20,8 +20,11 @@ const python = process.platform === "win32" ? "python" : "python3";
 // Claude Code needs no Python; only the cross-checks against the Python hook do.
 const hasPython = spawnSync(python, ["--version"], { encoding: "utf8" }).status === 0;
 process.env.WHO_DISABLE_KEYCHAIN = "1";
-for (const k of ["CLAUDE_PROJECT_DIR", "WHO_PROJECT_DIR", "WHO_DATA_DIR", "CLAUDE_PLUGIN_DATA", "WHO_HARNESS"]) {
+for (const k of ["CLAUDE_PROJECT_DIR", "WHO_PROJECT_DIR", "WHO_DATA_DIR", "CLAUDE_PLUGIN_DATA", "WHO_HARNESS", "WHO_PROFILE", "WHO_REQUIRE_EXPLICIT_MAILBOX"]) {
   delete process.env[k];
+}
+for (const k of Object.keys(process.env)) {
+  if (k.startsWith("GROK_BOT_") || k.startsWith("CURSOR_") || k.startsWith("ANTIGRAVITY_")) delete process.env[k];
 }
 
 function makeTmpDir(prefix = "who-projects-test-") {

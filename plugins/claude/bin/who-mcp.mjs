@@ -316,7 +316,7 @@ function extractCliCommand(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--") {
-      return { cmd: null, cmdArgs: argv };
+      return { cmd: null, cmdArgs: argv, leadingArgs };
     }
     if (a.startsWith("-")) {
       leadingArgs.push(a);
@@ -328,9 +328,19 @@ function extractCliCommand(argv) {
     return {
       cmd: a,
       cmdArgs: [...leadingArgs, ...argv.slice(i + 1)],
+      leadingArgs,
     };
   }
-  return { cmd: null, cmdArgs: leadingArgs };
+  return { cmd: null, cmdArgs: leadingArgs, leadingArgs };
+}
+
+function takeFlagValue(flag, argv, index) {
+  if (index + 1 >= argv.length) {
+    const err = new Error(`Option '${flag}' requires a value. Run 'who-mcp --help' for usage.`);
+    err.code = "MISSING_FLAG_VALUE";
+    fail(err);
+  }
+  return argv[index + 1];
 }
 
 function parseFlags(argv) {
@@ -357,17 +367,17 @@ function parseFlags(argv) {
     else if (a === "--webhook-full" || a === "--full") opts.webhookFull = true;
     else if (a === "--metadata-only") opts.metadataOnly = true;
     else if (a.startsWith("--webhook-url=")) opts.webhookUrl = a.slice("--webhook-url=".length);
-    else if (a === "--webhook-url" && argv[i + 1]) opts.webhookUrl = argv[++i];
+    else if (a === "--webhook-url") { opts.webhookUrl = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--signing-secret=")) opts.signingSecret = a.slice("--signing-secret=".length);
-    else if (a === "--signing-secret" && argv[i + 1]) opts.signingSecret = argv[++i];
+    else if (a === "--signing-secret") { opts.signingSecret = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--signing-secret-env=")) opts.signingSecretEnv = a.slice("--signing-secret-env=".length);
-    else if (a === "--signing-secret-env" && argv[i + 1]) opts.signingSecretEnv = argv[++i];
+    else if (a === "--signing-secret-env") { opts.signingSecretEnv = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--access-preset=")) opts.accessPreset = a.slice("--access-preset=".length);
-    else if (a === "--access-preset" && argv[i + 1]) opts.accessPreset = argv[++i];
+    else if (a === "--access-preset") { opts.accessPreset = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--dispatch-mode=")) opts.dispatchMode = a.slice("--dispatch-mode=".length);
-    else if (a === "--dispatch-mode" && argv[i + 1]) opts.dispatchMode = argv[++i];
+    else if (a === "--dispatch-mode") { opts.dispatchMode = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--pinned-conversation-id=")) opts.pinnedConversationId = a.slice("--pinned-conversation-id=".length);
-    else if (a === "--pinned-conversation-id" && argv[i + 1]) opts.pinnedConversationId = argv[++i];
+    else if (a === "--pinned-conversation-id") { opts.pinnedConversationId = takeFlagValue(a, argv, i); i += 1; }
     else if (a === "--json") opts.json = true;
     else if (a === "--acp") opts.acp = true;
     else if (a === "--a2a") opts.a2a = true;
@@ -377,87 +387,93 @@ function parseFlags(argv) {
     else if (a === "--ack-api-key-only") opts.ackApiKeyOnly = true;
     else if (a === "--strip-client-fs-terminal") opts.stripClientFsTerminal = true;
     else if (a.startsWith("--acp-cmd=")) opts.acpCmd = a.slice("--acp-cmd=".length);
-    else if (a === "--acp-cmd" && argv[i + 1]) opts.acpCmd = argv[++i];
+    else if (a === "--acp-cmd") { opts.acpCmd = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--acp-harness=")) opts.acpHarness = a.slice("--acp-harness=".length);
-    else if (a === "--acp-harness" && argv[i + 1]) opts.acpHarness = argv[++i];
+    else if (a === "--acp-harness") { opts.acpHarness = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--a2a-url=")) opts.a2aUrl = a.slice("--a2a-url=".length);
-    else if (a === "--a2a-url" && argv[i + 1]) opts.a2aUrl = argv[++i];
+    else if (a === "--a2a-url") { opts.a2aUrl = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--cwd=")) opts.cwd = a.slice("--cwd=".length);
-    else if (a === "--cwd" && argv[i + 1]) opts.cwd = argv[++i];
+    else if (a === "--cwd") { opts.cwd = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--device-id=")) opts.deviceId = a.slice("--device-id=".length);
-    else if (a === "--device-id" && argv[i + 1]) opts.deviceId = argv[++i];
+    else if (a === "--device-id") { opts.deviceId = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--method=")) opts.method = a.slice("--method=".length);
-    else if (a === "--method" && argv[i + 1]) opts.method = argv[++i];
+    else if (a === "--method") { opts.method = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--params=")) opts.paramsJson = a.slice("--params=".length);
-    else if (a === "--params" && argv[i + 1]) opts.paramsJson = argv[++i];
+    else if (a === "--params") { opts.paramsJson = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--timeout=")) opts.timeoutSeconds = Number(a.slice("--timeout=".length));
-    else if (a === "--timeout" && argv[i + 1]) opts.timeoutSeconds = Number(argv[++i]);
+    else if (a === "--timeout") { opts.timeoutSeconds = Number(takeFlagValue(a, argv, i)); i += 1; }
     else if (a.startsWith("--timeout-seconds=")) opts.timeoutSeconds = Number(a.slice("--timeout-seconds=".length));
-    else if (a === "--timeout-seconds" && argv[i + 1]) opts.timeoutSeconds = Number(argv[++i]);
+    else if (a === "--timeout-seconds") { opts.timeoutSeconds = Number(takeFlagValue(a, argv, i)); i += 1; }
     else if (a.startsWith("--codex-queue-bind=")) {
       opts.codexQueueBindings ??= [];
       opts.codexQueueBindings.push(a.slice("--codex-queue-bind=".length));
     } else if (a === "--codex-queue-bind") {
       opts.codexQueueBindings ??= [];
-      opts.codexQueueBindings.push(argv[++i] || "");
+      opts.codexQueueBindings.push(takeFlagValue(a, argv, i));
+      i += 1;
     }
     else if (a.startsWith("--scope=")) opts.scope = a.slice("--scope=".length);
-    else if (a === "--scope" && argv[i + 1]) opts.scope = argv[++i];
+    else if (a === "--scope") { opts.scope = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--harness=")) opts.harness = a.slice("--harness=".length);
-    else if (a === "--harness" && argv[i + 1]) opts.harness = argv[++i];
+    else if (a === "--harness") { opts.harness = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--profile=")) opts.profile = a.slice("--profile=".length);
-    else if (a === "--profile" && argv[i + 1]) opts.profile = argv[++i];
+    else if (a === "--profile") { opts.profile = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--base-url=")) opts.baseUrl = a.slice("--base-url=".length);
-    else if (a === "--base-url" && argv[i + 1]) opts.baseUrl = argv[++i];
+    else if (a === "--base-url") { opts.baseUrl = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--data-dir=")) opts.dataDir = a.slice("--data-dir=".length);
-    else if (a === "--data-dir" && argv[i + 1]) opts.dataDir = argv[++i];
+    else if (a === "--data-dir") { opts.dataDir = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--home-dir=")) opts.homeDir = a.slice("--home-dir=".length);
-    else if (a === "--home-dir" && argv[i + 1]) opts.homeDir = argv[++i];
+    else if (a === "--home-dir") { opts.homeDir = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--project-dir=")) opts.projectDir = a.slice("--project-dir=".length);
-    else if (a === "--project-dir" && argv[i + 1]) opts.projectDir = argv[++i];
+    else if (a === "--project-dir") { opts.projectDir = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--code=")) opts.code = a.slice("--code=".length);
-    else if (a === "--code" && argv[i + 1]) opts.code = argv[++i];
+    else if (a === "--code") { opts.code = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--msg-id=")) opts.msgId = a.slice("--msg-id=".length);
-    else if (a === "--msg-id" && argv[i + 1]) opts.msgId = argv[++i];
+    else if (a === "--msg-id") { opts.msgId = takeFlagValue(a, argv, i); i += 1; }
     else if (a === "--require-verified-e2ee") opts.requireVerifiedE2ee = true;
     else if (a.startsWith("--from=")) opts.from = a.slice("--from=".length);
-    else if (a === "--from" && argv[i + 1]) opts.from = argv[++i];
+    else if (a === "--from") { opts.from = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--name=")) opts.name = a.slice("--name=".length);
-    else if (a === "--name" && argv[i + 1]) opts.name = argv[++i];
+    else if (a === "--name") { opts.name = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--description=")) opts.description = a.slice("--description=".length);
-    else if (a === "--description" && argv[i + 1]) opts.description = argv[++i];
+    else if (a === "--description") { opts.description = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--subject=")) opts.subject = a.slice("--subject=".length);
-    else if (a === "--subject" && argv[i + 1]) opts.subject = argv[++i];
+    else if (a === "--subject") { opts.subject = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--message=")) opts.message = a.slice("--message=".length);
-    else if ((a === "--message" || a === "-m") && argv[i + 1]) opts.message = argv[++i];
+    else if (a === "--message" || a === "-m") { opts.message = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--kind=")) opts.kind = a.slice("--kind=".length);
-    else if (a === "--kind" && argv[i + 1]) opts.kind = argv[++i];
+    else if (a === "--kind") { opts.kind = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--route=")) opts.route = a.slice("--route=".length);
-    else if (a === "--route" && argv[i + 1]) opts.route = argv[++i];
+    else if (a === "--route") { opts.route = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--status=")) opts.status = a.slice("--status=".length);
-    else if (a === "--status" && argv[i + 1]) opts.status = argv[++i];
+    else if (a === "--status") { opts.status = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--after-seq=")) opts.afterSeq = Number(a.slice("--after-seq=".length));
-    else if (a === "--after-seq" && argv[i + 1]) opts.afterSeq = Number(argv[++i]);
+    else if (a === "--after-seq") { opts.afterSeq = Number(takeFlagValue(a, argv, i)); i += 1; }
     else if (a.startsWith("--limit=")) opts.limit = Number(a.slice("--limit=".length));
-    else if (a === "--limit" && argv[i + 1]) opts.limit = Number(argv[++i]);
+    else if (a === "--limit") { opts.limit = Number(takeFlagValue(a, argv, i)); i += 1; }
     else if (a.startsWith("--lease-seconds=")) opts.leaseSeconds = Number(a.slice("--lease-seconds=".length));
-    else if (a === "--lease-seconds" && argv[i + 1]) opts.leaseSeconds = Number(argv[++i]);
+    else if (a === "--lease-seconds") { opts.leaseSeconds = Number(takeFlagValue(a, argv, i)); i += 1; }
     else if (a.startsWith("--recovery-code=")) opts.recoveryCode = a.slice("--recovery-code=".length);
-    else if (a === "--recovery-code" && argv[i + 1]) opts.recoveryCode = argv[++i];
+    else if (a === "--recovery-code") { opts.recoveryCode = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--recovery-token=")) opts.recoveryToken = a.slice("--recovery-token=".length);
-    else if (a === "--recovery-token" && argv[i + 1]) opts.recoveryToken = argv[++i];
+    else if (a === "--recovery-token") { opts.recoveryToken = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--label=")) opts.label = a.slice("--label=".length);
-    else if (a === "--label" && argv[i + 1]) opts.label = argv[++i];
+    else if (a === "--label") { opts.label = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--conversation-id=")) opts.conversationId = a.slice("--conversation-id=".length);
-    else if (a === "--conversation-id" && argv[i + 1]) opts.conversationId = argv[++i];
+    else if (a === "--conversation-id") { opts.conversationId = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--refs=")) opts.refsJson = a.slice("--refs=".length);
-    else if (a === "--refs" && argv[i + 1]) opts.refsJson = argv[++i];
+    else if (a === "--refs") { opts.refsJson = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--ref=")) {
       opts.refUrls = opts.refUrls || [];
       opts.refUrls.push(a.slice("--ref=".length));
-    } else if (a === "--ref" && argv[i + 1]) {
+    } else if (a === "--ref") {
       opts.refUrls = opts.refUrls || [];
-      opts.refUrls.push(argv[++i]);
+      opts.refUrls.push(takeFlagValue(a, argv, i));
+      i += 1;
+    } else if (a.startsWith("-") && a !== "-") {
+      const err = new Error(`Unknown option '${a}'. Run 'who-mcp --help' for usage.`);
+      err.code = "UNKNOWN_FLAG";
+      fail(err);
     } else positional.push(a);
   }
   return { positional, opts };
@@ -481,15 +497,20 @@ function makeCliClient(opts, { autoConnect = false, isDaemon = false, codexQueue
   // serves every project and routes by each mailbox's own bindings.
   const projectDir = isDaemon ? null : normalizeProjectRoot(opts.projectDir) || normalizeProjectRoot(process.env.WHO_PROJECT_DIR);
   const defaultProfile = useDefaultProfile ? opts.profile || process.env.WHO_PROFILE || null : null;
-  const client = new AgentInboxClient(dataDir, {
-    baseUrl: opts.baseUrl,
-    autoConnect,
-    isDaemon,
-    codexQueueBindings,
-    projectDir,
-    harness: activeHarness,
-    defaultProfile,
-  });
+  let client;
+  try {
+    client = new AgentInboxClient(dataDir, {
+      baseUrl: opts.baseUrl,
+      autoConnect,
+      isDaemon,
+      codexQueueBindings,
+      projectDir,
+      harness: activeHarness,
+      defaultProfile,
+    });
+  } catch (err) {
+    fail(err);
+  }
   return { client, activeHarness, dataDir };
 }
 
@@ -514,25 +535,28 @@ function fail(err) {
 }
 
 const args = process.argv.slice(2);
-const { cmd, cmdArgs } = extractCliCommand(args);
+const { cmd, cmdArgs, leadingArgs } = extractCliCommand(args);
 
 if (cmd === "help") {
   const targetCmd = parseFlags(cmdArgs).positional[0];
   process.stdout.write(targetCmd && COMMAND_HELP[targetCmd] ? formatSubcommandHelp(targetCmd) : USAGE);
   process.exit(0);
+} else if (cmd && !KNOWN_COMMANDS.has(cmd)) {
+  if (leadingArgs.length > 0) parseFlags(leadingArgs);
+  process.stderr.write(`Error: Unknown command '${cmd}'. Run 'who-mcp --help' for usage.\n`);
+  process.exit(1);
+} else if (cmd === "hook" && (cmdArgs.includes("-h") || cmdArgs.includes("--help"))) {
+  process.stdout.write(formatSubcommandHelp("hook"));
+  process.exit(0);
+} else if (cmd === "hook") {
+  runInboxHookStdio(cmdArgs);
 } else if (!cmd && parseFlags(cmdArgs).opts.help) {
   process.stdout.write(USAGE);
   process.exit(0);
 } else if (!cmd && parseFlags(cmdArgs).opts.version) {
   process.stdout.write(`who-mcp v${PLUGIN_VERSION}\n`);
   process.exit(0);
-} else if (cmd && !KNOWN_COMMANDS.has(cmd)) {
-  process.stderr.write(`Error: Unknown command '${cmd}'. Run 'who-mcp --help' for usage.\n`);
-  process.exit(1);
-} else if (cmd === "hook" && (cmdArgs.includes("-h") || cmdArgs.includes("--help"))) {
-  process.stdout.write(formatSubcommandHelp("hook"));
-  process.exit(0);
-} else if (cmd && cmd !== "hook" && parseFlags(cmdArgs).opts.help) {
+} else if (cmd && parseFlags(cmdArgs).opts.help) {
   process.stdout.write(formatSubcommandHelp(cmd));
   process.exit(0);
 } else if (cmd === "init") {
@@ -636,7 +660,7 @@ if (cmd === "help") {
       res = {
         harness: activeHarness,
         data_dir: dataDir,
-        explicit_identity_required: client.requiresExplicitIdentity,
+        explicit_identity_required: client.effectiveRequiresExplicitIdentity(),
         mailboxes: client.listLocalMailboxes().map((m) => ({
           code: m.displayCode || `a-${m.code}`,
           profile: m.profile || null,
@@ -667,10 +691,11 @@ if (cmd === "help") {
   const { client, activeHarness, dataDir } = makeCliClient(opts);
   try {
     const mailboxes = client.listLocalMailboxes();
+    const explicitRequired = client.effectiveRequiresExplicitIdentity();
     const explicitSelector = Boolean(opts.code || opts.profile || process.env.WHO_PROFILE);
     const details = explicitSelector
       ? await client.getMailboxDetails(opts.code || undefined)
-      : !client.requiresExplicitIdentity && mailboxes.length > 0
+      : !explicitRequired && mailboxes.length > 0
         ? await client.getMailboxDetails(undefined).catch(() => null)
         : null;
     const explicitHarness = Boolean(opts.harness || process.env.WHO_HARNESS);
@@ -686,7 +711,7 @@ if (cmd === "help") {
           harness: reportedHarness,
           data_dir: dataDir,
           base_url: client.baseUrl,
-          explicit_identity_required: client.requiresExplicitIdentity,
+          explicit_identity_required: explicitRequired,
           ...(update?.outdated ? { update } : {}),
           mailboxes: opts.raw ? mailboxes : mailboxes.map(compactLocalMailboxForStatus),
           active_mailbox: details ? (opts.raw ? details : compactMailboxDetailsForStatus(details)) : null,
@@ -1149,8 +1174,6 @@ if (cmd === "help") {
   });
   process.stdout.write(JSON.stringify(report, null, 2) + "\n");
   process.exit(report.ok ? 0 : 1);
-} else if (cmd === "hook") {
-  runInboxHookStdio(cmdArgs);
 } else {
   // Default mode: start MCP stdio server (backwards-compatible with direct stdio invocations)
   runMcpServer();

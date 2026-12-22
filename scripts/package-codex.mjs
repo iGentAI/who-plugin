@@ -175,7 +175,7 @@ try {
 
     writeText("skills/who/SKILL.md", REMOTE_WHO_SKILL);
     writeText("skills/who-setup/SKILL.md", REMOTE_SETUP_SKILL);
-    for (const relative of ["assets", "LICENSE"]) copy(relative);
+    for (const relative of ["assets", "mcp/assets", "LICENSE"]) copy(relative);
 
     mcpConfig = {
       $schema: MCP_SCHEMA,
@@ -230,7 +230,7 @@ try {
       throw build.error ?? new Error(`Could not build the ${mode} Who executable (exit ${build.status}).`);
     }
 
-    for (const relative of ["assets", "LICENSE"]) copy(relative);
+    for (const relative of ["assets", "mcp/assets", "LICENSE"]) copy(relative);
 
     if (mode === "public") {
       iface.longDescription =

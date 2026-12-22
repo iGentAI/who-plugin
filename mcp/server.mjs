@@ -187,7 +187,14 @@ export function runMcpServer() {
   // Claude Code exports CLAUDE_PROJECT_DIR to plugin MCP servers: this server then serves that project.
   const projectDir = detectProjectRoot(cliProjectDir);
   const defaultProfile = cliProfile || process.env.WHO_PROFILE || null;
-  const client = new AgentInboxClient(dataDir, { baseUrl, projectDir, harness: activeHarness, defaultProfile });
+  let client;
+  try {
+    client = new AgentInboxClient(dataDir, { baseUrl, projectDir, harness: activeHarness, defaultProfile });
+  } catch (err) {
+    const code = err?.code ? `[${err.code}] ` : "";
+    process.stderr.write(`Error: ${code}${err?.message || String(err)}\n`);
+    process.exit(1);
+  }
 
   const envHeartbeatMs = Number(process.env.WHO_MCP_EVENTS_HEARTBEAT_MS);
   const defaultHeartbeatMs = Number.isFinite(envHeartbeatMs) && envHeartbeatMs >= 25 ? envHeartbeatMs : 30_000;

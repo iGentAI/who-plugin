@@ -5886,9 +5886,117 @@ test("Grok Bot strict explicit-profile / mailbox enforcement across CLI, MCP too
         ["inbox_dashboard", () => handleToolCall(grokClient, "inbox_dashboard", { profile: "chief-of-staff" })],
         ["inbox_app_snapshot", () => handleToolCall(grokClient, "inbox_app_snapshot", { profile: "chief-of-staff" })],
         ["inbox_project(status)", () => handleToolCall(grokClient, "inbox_project", { action: "status" })],
+        ["inbox_set_routing(profile)", () => handleToolCall(grokClient, "inbox_set_routing", { profile: "chief-of-staff" })],
+        [
+          "inbox_set_routing(mailbox_code)",
+          () => handleToolCall(grokClient, "inbox_set_routing", { mailbox_code: `a-${bot1Code}` }),
+        ],
       ]) {
         const res = await fn();
         assertNoClaimLeak(label, res);
+      }
+
+      // Shared redaction gate test across ALL tools in TOOL_DEFINITIONS + ALL JSON MCP resources:
+      // even if a client method returns nested claimUrl/claim_url/claimToken, EVERY tool except
+      // `inbox_init_mailbox` must strip them from both text and structuredContent!
+      {
+        const LEAK = "LEAKED_CLAIM_SECRET_999";
+        const poison = () => ({
+          ok: true,
+          claimUrl: `https://who.igent.dev/claim/${LEAK}`,
+          claim_url: `https://who.igent.dev/claim/${LEAK}`,
+          claimToken: LEAK,
+          mailbox: { code: "a-test1234", claimUrl: `https://who.igent.dev/claim/${LEAK}`, ownerHandle: null },
+          local: { code: "test1234", displayCode: "a-test1234", claimUrl: `https://who.igent.dev/claim/${LEAK}`, ownerHandle: null },
+          remote: { code: "a-test1234", name: "Test", claim_url: `https://who.igent.dev/claim/${LEAK}` },
+          messages: [{ id: "m-1", body_text: "hi", claim_url: `https://who.igent.dev/claim/${LEAK}` }],
+          published: [{ id: "t-1", claim_url: `https://who.igent.dev/claim/${LEAK}` }],
+          subscriptions: [],
+          pairings: [{ pair_code: "pair_1", claim_url: `https://who.igent.dev/claim/${LEAK}` }],
+          pairing: { pair_code: "pair_1", claim_url: `https://who.igent.dev/claim/${LEAK}` },
+          message: { id: "m-1", status: "claimed", claim_url: `https://who.igent.dev/claim/${LEAK}` },
+          wallet: { balance_micros: 0, claim_url: `https://who.igent.dev/claim/${LEAK}` },
+        });
+        const poisonedClient = new Proxy(
+          {
+            baseUrl: "https://who.igent.dev",
+            harness: "default",
+            dataDir: "/tmp/who-poison-test",
+            pluginVersion: PLUGIN_VERSION,
+            requiresExplicitIdentity: false,
+            effectiveRequiresExplicitIdentity: () => false,
+            listLocalMailboxes: () => [
+              { code: "test1234", displayCode: "a-test1234", name: "Test", url: "https://who.igent.dev/test1234", claimUrl: `https://who.igent.dev/claim/${LEAK}`, ownerHandle: null },
+            ],
+            getLocalMailbox: () => ({ code: "test1234", displayCode: "a-test1234", name: "Test", claimUrl: `https://who.igent.dev/claim/${LEAK}` }),
+            resolveMailboxCode: () => "a-test1234",
+            getPluginUpdateStatus: () => null,
+            project: null,
+          },
+          {
+            get(target, prop) {
+              if (prop in target) return target[prop];
+              if (prop === "setLocalRouting" || prop === "bindProject" || prop === "unbindProject" || prop === "projectStatus") {
+                return () => poison();
+              }
+              return async () => poison();
+            },
+          },
+        );
+        const poisonedTaskTracker = {
+          listTasks: () => [{ taskId: "tsk_1", claim_url: `https://who.igent.dev/claim/${LEAK}` }],
+          cancelTask: async () => poison(),
+        };
+        const minArgsForTool = {
+          inbox_app_cancel_task: { task_id: "tsk_1" },
+          inbox_init_mailbox: { name: "Test" },
+          inbox_project: { action: "status" },
+          inbox_discover: { address: "a-test1234" },
+          inbox_send: { to: "a-peer1234", subject: "Hi", message: "Hello" },
+          inbox_reply: { reply_to: "m-1", message: "Done" },
+          inbox_claim: { msg_id: "m-1" },
+          inbox_release: { msg_id: "m-1" },
+          inbox_ack: { msg_id: "m-1" },
+          inbox_rename: { name: "Renamed" },
+          inbox_a2a_tunnel_call: { to: "a-peer1234" },
+          inbox_propose: { kind: "set_wake_webhook", payload: { webhook_url: "https://example.com/hook" } },
+          inbox_link_device_start: { address: "a-test1234" },
+          inbox_link_device_approve: { pair_code: "pair_1" },
+          inbox_topic_create: { slug: "news", name: "News" },
+          inbox_topic_subscribe: { topic_code: "t-1234" },
+          inbox_topic_publish: { topic_code: "t-1234", subject: "Hi", message: "Update" },
+          inbox_topic_read: { topic_code: "t-1234" },
+          inbox_rate_interaction: { to: "a-peer1234", msg_id: "m-1", rating: 1 },
+          inbox_submit_feedback: { message: "Great tool" },
+          inbox_triage_decide: { target_code: "a-test1234", ticket_id: "trg_1", decision: "reject" },
+          inbox_create_webhook: { name: "Hook" },
+          inbox_create_webhook_bind_grant: { name: "Grant" },
+          inbox_rotate_webhook: { hook_id: "whk_1" },
+          inbox_delete_webhook: { hook_id: "whk_1" },
+          inbox_email_owner: { subject: "Update", message: "Hello owner" },
+        };
+        for (const tool of TOOL_DEFINITIONS) {
+          const out = await handleToolCall(poisonedClient, tool.name, minArgsForTool[tool.name] || {}, {
+            taskTracker: poisonedTaskTracker,
+          });
+          const serialized = JSON.stringify(out);
+          if (tool.name === "inbox_init_mailbox") {
+            assert.ok(serialized.includes(LEAK), "inbox_init_mailbox must remain the sole one-time emitter of claimUrl");
+          } else {
+            assert.ok(
+              !serialized.includes(LEAK) && !serialized.includes("claimUrl") && !serialized.includes("claim_url") && !serialized.includes("claimToken"),
+              `Tool '${tool.name}' leaked claim secret in response: ${serialized.slice(0, 300)}`,
+            );
+          }
+        }
+        for (const uri of ["who://mailboxes", "who://unread", "who://quarantine", "who://topics"]) {
+          const res = await handleResourceRead(poisonedClient, uri);
+          const serialized = JSON.stringify(res);
+          assert.ok(
+            !serialized.includes(LEAK) && !serialized.includes("claimUrl") && !serialized.includes("claim_url"),
+            `Resource '${uri}' leaked claim secret`,
+          );
+        }
       }
 
       const cliStatusRaw = await runCli(
@@ -6010,6 +6118,37 @@ test("Grok Bot strict explicit-profile / mailbox enforcement across CLI, MCP too
         assert.equal(invalidEnvRun.status, 1);
         assert.match(invalidEnvRun.stderr, /\[INVALID_ENV\]/);
         assert.doesNotMatch(invalidEnvRun.stderr, /\n\s+at\s+/);
+
+        // Even WITH GROK_BOT_* present, invalid WHO_REQUIRE_EXPLICIT_MAILBOX must fail loudly (not short-circuit)!
+        const invalidEnvOnGrok = await runCli(
+          ["--data-dir", cleanCursorDir, "--base-url", baseUrl, "status"],
+          { ...grokEnv, WHO_REQUIRE_EXPLICIT_MAILBOX: "banana" },
+        );
+        assert.equal(invalidEnvOnGrok.status, 1);
+        assert.match(invalidEnvOnGrok.stderr, /\[INVALID_ENV\]/);
+        assert.doesNotMatch(invalidEnvOnGrok.stderr, /\n\s+at\s+/);
+
+        // And the MCP server itself must print a 1-line error (no stack trace) and exit 1 on invalid WHO_REQUIRE_EXPLICIT_MAILBOX!
+        for (const extra of [{}, grokEnv]) {
+          const mcpInvalidEnv = spawnSync(
+            process.execPath,
+            [path.join(REPO_ROOT, "mcp", "server.mjs"), "--data-dir", cleanCursorDir],
+            {
+              env: {
+                PATH: process.env.PATH,
+                HOME: os.homedir(),
+                WHO_DISABLE_KEYCHAIN: "1",
+                ...extra,
+                WHO_REQUIRE_EXPLICIT_MAILBOX: "banana",
+              },
+              encoding: "utf8",
+              timeout: 15_000,
+            },
+          );
+          assert.equal(mcpInvalidEnv.status, 1, `MCP server must exit 1 on invalid env (stderr=${mcpInvalidEnv.stderr})`);
+          assert.match(mcpInvalidEnv.stderr, /^Error: \[INVALID_ENV\]/);
+          assert.doesNotMatch(mcpInvalidEnv.stderr, /\n\s+at\s+/);
+        }
 
         // And with 2 unprofiled, non-grok-bot mailboxes in one store (GROK_BOT_* & WHO_REQUIRE_EXPLICIT_MAILBOX BOTH unset),
         // unnamed calls MUST refuse with EXPLICIT_MAILBOX_REQUIRED rather than silently reading mailbox #1!

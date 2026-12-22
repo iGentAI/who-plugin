@@ -5860,14 +5860,86 @@ test("Grok Bot strict explicit-profile / mailbox enforcement across CLI, MCP too
       const renamedRead = await handleToolCall(grokClient, "inbox_read", { profile: "analyst" });
       assert.equal(JSON.parse(renamedRead.content[0].text).mailbox_code, `a-${bot2Code}`);
 
-      // `who://mailboxes` and `inbox_status` also never leak unclaimed `claimUrl` bearer links!
-      const mbRes = JSON.parse((await handleResourceRead(grokClient, "who://mailboxes")).contents[0].text);
-      assert.equal(mbRes.mailboxes[0].claimUrl, undefined);
-      assert.equal(mbRes.mailboxes[0].claim_pending, true);
+      // Exhaustive claimUrl redaction check: NO read/status/dashboard/project tool or CLI command
+      // (compact OR raw, text OR structuredContent) may leak the unclaimed claimUrl bearer secret!
+      const secretTokens = [`tok_${bot1Code}`, `tok_${bot2Code}`];
+      const assertNoClaimLeak = (label, value) => {
+        const serialized = typeof value === "string" ? value : JSON.stringify(value);
+        for (const tok of secretTokens) {
+          assert.ok(!serialized.includes(tok), `${label} leaked claimUrl secret token '${tok}'`);
+        }
+      };
+
+      const mbRes = await handleResourceRead(grokClient, "who://mailboxes");
+      assertNoClaimLeak("who://mailboxes", mbRes);
+      const parsedMbRes = JSON.parse(mbRes.contents[0].text);
+      assert.equal(parsedMbRes.mailboxes[0].claimUrl, undefined);
+      assert.equal(parsedMbRes.mailboxes[0].claim_pending, true);
+
+      for (const [label, fn] of [
+        ["inbox_status()", () => handleToolCall(grokClient, "inbox_status", {})],
+        ["inbox_status(include_raw=true)", () => handleToolCall(grokClient, "inbox_status", { include_raw: true })],
+        [
+          "inbox_status(mailbox_code, include_raw=true)",
+          () => handleToolCall(grokClient, "inbox_status", { profile: "chief-of-staff", include_raw: true }),
+        ],
+        ["inbox_dashboard", () => handleToolCall(grokClient, "inbox_dashboard", { profile: "chief-of-staff" })],
+        ["inbox_app_snapshot", () => handleToolCall(grokClient, "inbox_app_snapshot", { profile: "chief-of-staff" })],
+        ["inbox_project(status)", () => handleToolCall(grokClient, "inbox_project", { action: "status" })],
+      ]) {
+        const res = await fn();
+        assertNoClaimLeak(label, res);
+      }
+
+      const cliStatusRaw = await runCli(
+        ["--data-dir", runDir, "--base-url", baseUrl, "--profile", "chief-of-staff", "status", "--raw"],
+        grokEnv,
+      );
+      assert.equal(cliStatusRaw.status, 0, cliStatusRaw.stderr);
+      assertNoClaimLeak("CLI status --raw", cliStatusRaw.stdout);
+
+      const cliStatusListRaw = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "status", "--raw"], grokEnv);
+      assert.equal(cliStatusListRaw.status, 0, cliStatusListRaw.stderr);
+      assertNoClaimLeak("CLI status list --raw", cliStatusListRaw.stdout);
+
       const mcpStatus = JSON.parse((await handleToolCall(grokClient, "inbox_status", {})).content[0].text);
       assert.equal(mcpStatus.explicit_identity_required, true);
       assert.equal(mcpStatus.mailboxes[0].claimUrl, undefined);
       assert.equal(mcpStatus.mailboxes[0].claim_pending, true);
+
+      // `inbox_project status` & CLI `project status` must NOT expose a default mailbox when explicit identity applies!
+      const projMcp = await handleToolCall(grokClient, "inbox_project", { action: "status" });
+      assert.equal(projMcp.structuredContent.mailbox, null);
+      assert.equal(projMcp.structuredContent.source, "explicit_required");
+      assert.equal(projMcp.structuredContent.explicit_identity_required, true);
+
+      const projCli = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "project", "status"], grokEnv);
+      assert.equal(projCli.status, 0, projCli.stderr);
+      const projCliJson = JSON.parse(projCli.stdout);
+      assert.equal(projCliJson.mailbox, null);
+      assert.equal(projCliJson.source, "explicit_required");
+      assert.equal(projCliJson.explicit_identity_required, true);
+
+      // CLI edge cases: `--profile --code a-xxxx read` fails with MISSING_FLAG_VALUE (never takes `--code` as profile),
+      // and invalid numeric flags fail loudly with INVALID_FLAG_VALUE!
+      const flagAsProfile = await runCli(["--data-dir", runDir, "--profile", "--code", `a-${bot1Code}`, "read"]);
+      assert.equal(flagAsProfile.status, 1);
+      assert.match(flagAsProfile.stderr, /\[MISSING_FLAG_VALUE\]/);
+      assert.match(flagAsProfile.stderr, /--profile/);
+      assert.match(flagAsProfile.stderr, /--code/);
+
+      for (const badNumArgs of [
+        ["--data-dir", runDir, "--profile", "chief-of-staff", "read", "--limit", "abc"],
+        ["--data-dir", runDir, "--profile", "chief-of-staff", "read", "--limit", "0"],
+        ["--data-dir", runDir, "--profile", "chief-of-staff", "read", "--limit", "-5"],
+        ["--data-dir", runDir, "--profile", "chief-of-staff", "read", "--after-seq", "nope"],
+        ["--data-dir", runDir, "--profile", "chief-of-staff", "claim", `m-${bot1Code}-1`, "--lease-seconds", "1.5"],
+        ["--data-dir", runDir, "--profile", "chief-of-staff", "a2a-call", `a-${bot1Code}`, "--timeout", "abc"],
+      ]) {
+        const r = await runCli(badNumArgs, grokEnv);
+        assert.equal(r.status, 1, `Expected INVALID_FLAG_VALUE for ${badNumArgs.join(" ")}`);
+        assert.match(r.stderr, /\[INVALID_FLAG_VALUE\]/);
+      }
 
       // Defense-in-depth: even if host strips GROK_BOT_* (so harness falls back to cursor/default),
       // opening a store with grok-bot or named-profile mailboxes MUST STILL enforce EXPLICIT_MAILBOX_REQUIRED!
@@ -5915,13 +5987,29 @@ test("Grok Bot strict explicit-profile / mailbox enforcement across CLI, MCP too
         } finally {
           cursorClient.shutdown();
         }
-        // And with WHO_REQUIRE_EXPLICIT_MAILBOX=1 (root mcp.json), even a single unprofiled default mailbox enforces explicit identity!
-        const forcedExplicit = await runCli(
+        // WHO_REQUIRE_EXPLICIT_MAILBOX accepts 1/true/yes/on, 0/false/no/off, and rejects unknown values with [INVALID_ENV]!
+        for (const truthy of ["1", "true", "yes", "on"]) {
+          const forcedExplicit = await runCli(
+            ["--data-dir", cleanCursorDir, "--base-url", baseUrl, "read"],
+            { WHO_REQUIRE_EXPLICIT_MAILBOX: truthy },
+          );
+          assert.equal(forcedExplicit.status, 1, `WHO_REQUIRE_EXPLICIT_MAILBOX=${truthy} must enforce explicit identity`);
+          assert.match(forcedExplicit.stderr, /\[EXPLICIT_MAILBOX_REQUIRED\]/);
+        }
+        for (const falsy of ["0", "false", "no", "off"]) {
+          const allowedImplicit = await runCli(
+            ["--data-dir", cleanCursorDir, "--base-url", baseUrl, "read"],
+            { WHO_REQUIRE_EXPLICIT_MAILBOX: falsy },
+          );
+          assert.equal(allowedImplicit.status, 0, `WHO_REQUIRE_EXPLICIT_MAILBOX=${falsy} failed: ${allowedImplicit.stderr}`);
+        }
+        const invalidEnvRun = await runCli(
           ["--data-dir", cleanCursorDir, "--base-url", baseUrl, "read"],
-          { WHO_REQUIRE_EXPLICIT_MAILBOX: "1" },
+          { WHO_REQUIRE_EXPLICIT_MAILBOX: "banana" },
         );
-        assert.equal(forcedExplicit.status, 1);
-        assert.match(forcedExplicit.stderr, /\[EXPLICIT_MAILBOX_REQUIRED\]/);
+        assert.equal(invalidEnvRun.status, 1);
+        assert.match(invalidEnvRun.stderr, /\[INVALID_ENV\]/);
+        assert.doesNotMatch(invalidEnvRun.stderr, /\n\s+at\s+/);
 
         // And with 2 unprofiled, non-grok-bot mailboxes in one store (GROK_BOT_* & WHO_REQUIRE_EXPLICIT_MAILBOX BOTH unset),
         // unnamed calls MUST refuse with EXPLICIT_MAILBOX_REQUIRED rather than silently reading mailbox #1!

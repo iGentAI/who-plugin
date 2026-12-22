@@ -1055,6 +1055,31 @@ function clientRequiresExplicitIdentity(client) {
     : Boolean(client?.requiresExplicitIdentity);
 }
 
+export function redactMailboxSecretsForRawStatus(mb) {
+  if (!mb || typeof mb !== "object") return mb;
+  const { claimUrl, claim_url: claimUrlSnake, ...rest } = mb;
+  const claimed = Boolean(mb.ownerHandle);
+  return {
+    ...rest,
+    claimed,
+    claim_pending: Boolean((claimUrl || claimUrlSnake) && !claimed),
+  };
+}
+
+export function redactMailboxDetailsSecretsForRawStatus(det) {
+  if (!det || typeof det !== "object") return det;
+  const local = det.local && typeof det.local === "object" ? { ...det.local } : det.local;
+  if (local && typeof local === "object") {
+    const hadClaimUrl = Boolean(local.claimUrl || local.claim_url);
+    delete local.claimUrl;
+    delete local.claim_url;
+    const claimed = Boolean(local.ownerHandle || det.remote?.verified_owner);
+    local.claimed = claimed;
+    local.claim_pending = Boolean(hadClaimUrl && !claimed);
+  }
+  return { ...det, local };
+}
+
 export function compactLocalMailboxForStatus(mb) {
   if (!mb || typeof mb !== "object") return mb;
   const { cachedPolicy, claimUrl, ...rest } = mb;
@@ -1119,7 +1144,8 @@ async function buildDashboardSnapshot(client, focusCode = null, taskTracker = nu
         profile: mb.profile || null,
         url: mb.url,
         alias: info.remote.alias || mb.alias || null,
-        claim_url: info.remote.verified_owner ? null : mb.claimUrl,
+        claimed: Boolean(info.remote.verified_owner || mb.ownerHandle),
+        claim_pending: Boolean(!(info.remote.verified_owner || mb.ownerHandle) && mb.claimUrl),
         name: info.remote.name || mb.name,
         owner: info.remote.verified_owner || null,
         orgs: info.remote.verified_orgs || [],
@@ -1152,7 +1178,8 @@ async function buildDashboardSnapshot(client, focusCode = null, taskTracker = nu
         profile: mb.profile || null,
         url: mb.url,
         alias: mb.alias || null,
-        claim_url: mb.claimUrl,
+        claimed: Boolean(mb.ownerHandle),
+        claim_pending: Boolean(!mb.ownerHandle && mb.claimUrl),
         name: mb.name,
         owner: mb.ownerHandle,
         ws_state: mb.wsState,
@@ -1345,7 +1372,9 @@ export async function handleToolCall(client, name, rawArgs, { emitProgress, task
       const version = client.pluginVersion || PLUGIN_VERSION;
       if (args.mailbox_code) {
         const det = await client.getMailboxDetails(args.mailbox_code);
-        const baseOut = includeRaw ? det : compactMailboxDetailsForStatus(det);
+        const baseOut = includeRaw
+          ? redactMailboxDetailsSecretsForRawStatus(det)
+          : compactMailboxDetailsForStatus(det);
         const update = typeof client.getPluginUpdateStatus === "function" ? client.getPluginUpdateStatus() : null;
         const out = { ...baseOut, version, ...(update?.outdated ? { update } : {}) };
         return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
@@ -1366,7 +1395,9 @@ export async function handleToolCall(client, name, rawArgs, { emitProgress, task
                 explicit_identity_required: clientRequiresExplicitIdentity(client),
                 ...(update?.outdated ? { update } : {}),
                 ...(project ? { project } : {}),
-                mailboxes: includeRaw ? list : list.map(compactLocalMailboxForStatus),
+                mailboxes: includeRaw
+                  ? list.map(redactMailboxSecretsForRawStatus)
+                  : list.map(compactLocalMailboxForStatus),
               },
               null,
               2,

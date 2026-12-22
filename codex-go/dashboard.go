@@ -187,9 +187,12 @@ func (b *inbox) dashboard(ctx context.Context, focus string) (object, string, er
 	mailboxes := make([]object, 0, len(local))
 	lines := make([]string, 0, len(local))
 	for _, mb := range local {
+		claimed := mb.OwnerHandle != ""
+		hadClaimURL := mb.ClaimURL != ""
 		entry := object{
 			"code": mb.DisplayCode, "short_code": mb.Code, "url": mb.URL, "alias": mb.Alias,
-			"claim_url": mb.ClaimURL, "name": mb.Name, "owner": mb.OwnerHandle,
+			"claimed": claimed, "claim_pending": !claimed && hadClaimURL,
+			"name": mb.Name, "owner": mb.OwnerHandle,
 			"ws_state": "disconnected", "dispatch_mode": mb.DispatchMode, "has_root_key": mb.HasRootKey,
 			"pending_pairings": []object{}, "published_topics": []object{}, "subscriptions": []object{},
 			"messages": []who.ReceivedMessage{},
@@ -203,6 +206,10 @@ func (b *inbox) dashboard(ctx context.Context, focus string) (object, string, er
 			}
 			if owner, ok := remote["verified_owner"]; ok {
 				entry["owner"] = owner
+				if string(owner) != "null" && string(owner) != `""` {
+					entry["claimed"] = true
+					entry["claim_pending"] = false
+				}
 			}
 		}
 		rows, err := b.read(ctx, readArgs{MailboxCode: mb.Code, Limit: 40})

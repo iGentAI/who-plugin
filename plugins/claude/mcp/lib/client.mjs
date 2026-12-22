@@ -378,6 +378,18 @@ async function parseJsonResponse(resp) {
   }
 }
 
+function parseExplicitIdentityEnv(raw) {
+  if (raw === undefined || raw === null) return false;
+  const trimmed = String(raw).trim().toLowerCase();
+  if (!trimmed || trimmed === "0" || trimmed === "false" || trimmed === "no" || trimmed === "off") return false;
+  if (trimmed === "1" || trimmed === "true" || trimmed === "yes" || trimmed === "on") return true;
+  const err = new Error(
+    `Invalid WHO_REQUIRE_EXPLICIT_MAILBOX value '${raw}'. Use 1/true/yes/on or 0/false/no/off.`,
+  );
+  err.code = "INVALID_ENV";
+  throw err;
+}
+
 export class AgentInboxClient extends EventEmitter {
   constructor(dataDir, options = {}) {
     super();
@@ -390,9 +402,7 @@ export class AgentInboxClient extends EventEmitter {
     this.requiresExplicitIdentity =
       this._explicitIdentityOverride !== null
         ? this._explicitIdentityOverride
-        : this.harness === "grok-bot" ||
-          process.env.WHO_REQUIRE_EXPLICIT_MAILBOX === "1" ||
-          String(process.env.WHO_REQUIRE_EXPLICIT_MAILBOX || "").toLowerCase() === "true";
+        : this.harness === "grok-bot" || parseExplicitIdentityEnv(process.env.WHO_REQUIRE_EXPLICIT_MAILBOX);
     this.vault = new LocalKeyVault(dataDir, options);
     this.statePath = path.join(dataDir, "mailboxes.json");
     this.affinityPath = path.join(dataDir, "affinity.json");
@@ -1127,14 +1137,28 @@ export class AgentInboxClient extends EventEmitter {
             projects: (m.projects || []).map((p) => ({ root: p.root, name: p.name || null })),
           }
         : null;
+    const explicitRequired = this.effectiveRequiresExplicitIdentity(st);
     if (!ctx) {
+      if (explicitRequired) {
+        return {
+          project: null,
+          mailbox: null,
+          source: "explicit_required",
+          explicit_identity_required: true,
+          hint: "Explicit profile or mailbox_code is required for this store; no default mailbox is selected automatically.",
+        };
+      }
       return {
         project: null,
         mailbox: summarize(st.defaultCode ? st.mailboxes[st.defaultCode] : null),
         source: st.defaultCode ? "machine_default" : "none",
       };
     }
-    const resolved = this._resolveDefaultMailbox(st, ctx);
+    const rawResolved = this._resolveDefaultMailbox(st, ctx);
+    const resolved =
+      explicitRequired && rawResolved.source !== "project"
+        ? { code: null, source: "explicit_required" }
+        : rawResolved;
     const activity = this._projectActivity(ctx.key);
     const activeConv = activity?.conversationId && !this._isConversationEnded(activity.conversationId)
       ? String(activity.conversationId)
@@ -1143,15 +1167,18 @@ export class AgentInboxClient extends EventEmitter {
       project: { root: ctx.root, name: ctx.name, key: ctx.key },
       mailbox: summarize(resolved.code ? st.mailboxes[resolved.code] : null),
       source: resolved.source,
+      ...(explicitRequired ? { explicit_identity_required: true } : {}),
       active_session: activeConv,
       last_session_at: activity?.updatedAt || null,
       pending_in_project_queue: this._countUndelivered(projectBucketId(ctx.key)),
       hint:
         resolved.source === "project"
           ? null
-          : resolved.source === "machine_default"
-            ? "This project uses the machine-wide address. Bind it (inbox_project action='bind') to give the project its own inbox, or create one with inbox_init_mailbox."
-            : "This project has no Who address. Create one with inbox_init_mailbox, or bind an existing one with inbox_project action='bind'.",
+          : resolved.source === "explicit_required"
+            ? "Explicit profile or mailbox_code is required for this store. Bind a mailbox explicitly with inbox_project(action='bind', mailbox_code=...) or pass profile/mailbox_code on each call."
+            : resolved.source === "machine_default"
+              ? "This project uses the machine-wide address. Bind it (inbox_project action='bind') to give the project its own inbox, or create one with inbox_init_mailbox."
+              : "This project has no Who address. Create one with inbox_init_mailbox, or bind an existing one with inbox_project action='bind'.",
     };
   }
 

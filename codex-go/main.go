@@ -16,7 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var version = "0.12.11"
+var version = "0.12.12"
 
 func main() {
 	if err := run(); err != nil {
@@ -177,6 +177,7 @@ func (b *inbox) addTools(s *mcp.Server) {
 				if !args.IncludeRaw {
 					remote = compactRemoteMap(remote)
 				}
+				mb.ClaimURL = ""
 				out := object{"local": mb, "remote": remote, "runtime": "go", "version": version}
 				if upd := b.updates.status(); upd != nil && upd.Outdated {
 					out["update"] = upd
@@ -184,6 +185,9 @@ func (b *inbox) addTools(s *mcp.Server) {
 				return out, err
 			}
 			mailboxes, err := b.client.ListLocalMailboxes()
+			for i := range mailboxes {
+				mailboxes[i].ClaimURL = ""
+			}
 			out := object{"mailboxes": mailboxes, "baseUrl": b.client.BaseURL, "harness": "codex", "runtime": "go", "version": version}
 			if upd := b.updates.status(); upd != nil && upd.Outdated {
 				out["update"] = upd

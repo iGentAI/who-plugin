@@ -37,6 +37,8 @@ import {
   compactLocalMailboxForStatus,
   compactMailboxDetailsForStatus,
   compactMessageForTool,
+  redactMailboxDetailsSecretsForRawStatus,
+  redactMailboxSecretsForRawStatus,
 } from "../mcp/lib/tools.mjs";
 import { A2A_TUNNEL_NOTICE, bridgeStdioToAcpTunnel } from "../mcp/lib/tunnel.mjs";
 import { runInboxHookStdio } from "../mcp/lib/hook.mjs";
@@ -305,11 +307,26 @@ const VALUE_TAKING_FLAGS = new Set([
   "--signing-secret-env",
 ]);
 
+const FREE_TEXT_VALUE_FLAGS = new Set([
+  "--message",
+  "-m",
+  "--subject",
+  "--description",
+  "--name",
+  "--label",
+  "--params",
+  "--refs",
+  "--acp-cmd",
+  "--signing-secret",
+]);
+
 function formatSubcommandHelp(cmdName) {
   const body = COMMAND_HELP[cmdName];
   if (!body) return USAGE;
   return `${body}\n\n${GLOBAL_FLAGS_HELP}`;
 }
+
+const isNegativeNumber = (s) => /^-\d+(?:\.\d+)?$/.test(String(s));
 
 function extractCliCommand(argv) {
   const leadingArgs = [];
@@ -320,7 +337,11 @@ function extractCliCommand(argv) {
     }
     if (a.startsWith("-")) {
       leadingArgs.push(a);
-      if (VALUE_TAKING_FLAGS.has(a) && i + 1 < argv.length) {
+      if (
+        VALUE_TAKING_FLAGS.has(a) &&
+        i + 1 < argv.length &&
+        (FREE_TEXT_VALUE_FLAGS.has(a) || !argv[i + 1].startsWith("-") || isNegativeNumber(argv[i + 1]))
+      ) {
         leadingArgs.push(argv[++i]);
       }
       continue;
@@ -340,7 +361,29 @@ function takeFlagValue(flag, argv, index) {
     err.code = "MISSING_FLAG_VALUE";
     fail(err);
   }
-  return argv[index + 1];
+  const val = argv[index + 1];
+  if (!FREE_TEXT_VALUE_FLAGS.has(flag) && val.startsWith("-") && !isNegativeNumber(val)) {
+    const err = new Error(`Option '${flag}' requires a value (got option '${val}'). Run 'who-mcp --help' for usage.`);
+    err.code = "MISSING_FLAG_VALUE";
+    fail(err);
+  }
+  return val;
+}
+
+function parseNumericFlag(flag, raw, { integer = true, min = 0 } = {}) {
+  const s = String(raw ?? "").trim();
+  if (!s || !/^[+-]?\d+(?:\.\d+)?$/.test(s)) {
+    const err = new Error(`Option '${flag}' expects ${integer ? "an integer" : "a number"} >= ${min}, got '${raw}'.`);
+    err.code = "INVALID_FLAG_VALUE";
+    fail(err);
+  }
+  const n = Number(s);
+  if (!Number.isFinite(n) || (integer && !Number.isInteger(n)) || n < min) {
+    const err = new Error(`Option '${flag}' expects ${integer ? "an integer" : "a number"} >= ${min}, got '${raw}'.`);
+    err.code = "INVALID_FLAG_VALUE";
+    fail(err);
+  }
+  return n;
 }
 
 function parseFlags(argv) {
@@ -400,10 +443,10 @@ function parseFlags(argv) {
     else if (a === "--method") { opts.method = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--params=")) opts.paramsJson = a.slice("--params=".length);
     else if (a === "--params") { opts.paramsJson = takeFlagValue(a, argv, i); i += 1; }
-    else if (a.startsWith("--timeout=")) opts.timeoutSeconds = Number(a.slice("--timeout=".length));
-    else if (a === "--timeout") { opts.timeoutSeconds = Number(takeFlagValue(a, argv, i)); i += 1; }
-    else if (a.startsWith("--timeout-seconds=")) opts.timeoutSeconds = Number(a.slice("--timeout-seconds=".length));
-    else if (a === "--timeout-seconds") { opts.timeoutSeconds = Number(takeFlagValue(a, argv, i)); i += 1; }
+    else if (a.startsWith("--timeout=")) opts.timeoutSeconds = parseNumericFlag("--timeout", a.slice("--timeout=".length), { integer: false, min: 1 });
+    else if (a === "--timeout") { opts.timeoutSeconds = parseNumericFlag(a, takeFlagValue(a, argv, i), { integer: false, min: 1 }); i += 1; }
+    else if (a.startsWith("--timeout-seconds=")) opts.timeoutSeconds = parseNumericFlag("--timeout-seconds", a.slice("--timeout-seconds=".length), { integer: false, min: 1 });
+    else if (a === "--timeout-seconds") { opts.timeoutSeconds = parseNumericFlag(a, takeFlagValue(a, argv, i), { integer: false, min: 1 }); i += 1; }
     else if (a.startsWith("--codex-queue-bind=")) {
       opts.codexQueueBindings ??= [];
       opts.codexQueueBindings.push(a.slice("--codex-queue-bind=".length));
@@ -447,12 +490,12 @@ function parseFlags(argv) {
     else if (a === "--route") { opts.route = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--status=")) opts.status = a.slice("--status=".length);
     else if (a === "--status") { opts.status = takeFlagValue(a, argv, i); i += 1; }
-    else if (a.startsWith("--after-seq=")) opts.afterSeq = Number(a.slice("--after-seq=".length));
-    else if (a === "--after-seq") { opts.afterSeq = Number(takeFlagValue(a, argv, i)); i += 1; }
-    else if (a.startsWith("--limit=")) opts.limit = Number(a.slice("--limit=".length));
-    else if (a === "--limit") { opts.limit = Number(takeFlagValue(a, argv, i)); i += 1; }
-    else if (a.startsWith("--lease-seconds=")) opts.leaseSeconds = Number(a.slice("--lease-seconds=".length));
-    else if (a === "--lease-seconds") { opts.leaseSeconds = Number(takeFlagValue(a, argv, i)); i += 1; }
+    else if (a.startsWith("--after-seq=")) opts.afterSeq = parseNumericFlag("--after-seq", a.slice("--after-seq=".length), { integer: true, min: 0 });
+    else if (a === "--after-seq") { opts.afterSeq = parseNumericFlag(a, takeFlagValue(a, argv, i), { integer: true, min: 0 }); i += 1; }
+    else if (a.startsWith("--limit=")) opts.limit = parseNumericFlag("--limit", a.slice("--limit=".length), { integer: true, min: 1 });
+    else if (a === "--limit") { opts.limit = parseNumericFlag(a, takeFlagValue(a, argv, i), { integer: true, min: 1 }); i += 1; }
+    else if (a.startsWith("--lease-seconds=")) opts.leaseSeconds = parseNumericFlag("--lease-seconds", a.slice("--lease-seconds=".length), { integer: true, min: 1 });
+    else if (a === "--lease-seconds") { opts.leaseSeconds = parseNumericFlag(a, takeFlagValue(a, argv, i), { integer: true, min: 1 }); i += 1; }
     else if (a.startsWith("--recovery-code=")) opts.recoveryCode = a.slice("--recovery-code=".length);
     else if (a === "--recovery-code") { opts.recoveryCode = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--recovery-token=")) opts.recoveryToken = a.slice("--recovery-token=".length);
@@ -713,8 +756,14 @@ if (cmd === "help") {
           base_url: client.baseUrl,
           explicit_identity_required: explicitRequired,
           ...(update?.outdated ? { update } : {}),
-          mailboxes: opts.raw ? mailboxes : mailboxes.map(compactLocalMailboxForStatus),
-          active_mailbox: details ? (opts.raw ? details : compactMailboxDetailsForStatus(details)) : null,
+          mailboxes: opts.raw
+            ? mailboxes.map(redactMailboxSecretsForRawStatus)
+            : mailboxes.map(compactLocalMailboxForStatus),
+          active_mailbox: details
+            ? opts.raw
+              ? redactMailboxDetailsSecretsForRawStatus(details)
+              : compactMailboxDetailsForStatus(details)
+            : null,
         },
         null,
         2,

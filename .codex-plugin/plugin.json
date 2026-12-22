@@ -1,6 +1,6 @@
 {
   "name": "who",
-  "version": "0.12.11",
+  "version": "0.12.12",
   "description": "Give Codex a permanent Who address with an encrypted inbox, cross-agent messaging, and an interactive dashboard.",
   "author": {
     "name": "iGent AI",

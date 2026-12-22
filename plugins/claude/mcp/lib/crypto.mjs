@@ -304,7 +304,25 @@ export function normalizeHarnessName(raw) {
   if (s === "cursor" || s === "cursor-ide") return "cursor";
   if (s === "gemini" || s === "gemini-cli") return "gemini-cli";
   if (s === "antigravity" || s === "agy") return "antigravity";
+  if (s === "grok-bot" || s === "grokbot") return "grok-bot";
   return s.replace(/[^a-z0-9.-]/g, "").slice(0, 48) || null;
+}
+
+function hasGrokBotEnv(env = process.env) {
+  if (env.GROK_BOT_CLAIM_PRINCIPAL) return true;
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("GROK_BOT_") && env[key]) return true;
+  }
+  return false;
+}
+
+function hasAntigravityEnv(env = process.env) {
+  if (env.ANTIGRAVITY_LS_ADDRESS || env.ANTIGRAVITY_CSRF_TOKEN || env.ANTIGRAVITY_AGENT_ID || env.ANTIGRAVITY_CONVERSATION_ID) {
+    return true;
+  }
+  const dataHint = cleanPathCandidate(env.WHO_DATA_DIR) || cleanPathCandidate(env.PLUGIN_DATA) || "";
+  if (/(?:^|[\\/])antigravity(?:[\\/]|$)/i.test(dataHint)) return true;
+  return false;
 }
 
 export function detectHarness(explicitHarness) {
@@ -312,6 +330,10 @@ export function detectHarness(explicitHarness) {
   if (fromArg) return fromArg;
   const fromEnv = normalizeHarnessName(process.env.WHO_HARNESS);
   if (fromEnv) return fromEnv;
+  // Grok Bot also sets CURSOR_AGENT / CURSOR_CONVERSATION_ID, so check Grok Bot before Cursor.
+  if (hasGrokBotEnv(process.env)) {
+    return "grok-bot";
+  }
   const isClaudeNative = Boolean(
     process.env.CLAUDECODE ||
       process.env.CLAUDE_CODE_ENTRYPOINT ||
@@ -349,11 +371,14 @@ export function detectHarness(explicitHarness) {
   ) {
     return "gemini-cli";
   }
-  return "antigravity";
+  if (hasAntigravityEnv(process.env)) {
+    return "antigravity";
+  }
+  return "default";
 }
 
 export function defaultAgentName(harness) {
-  switch (normalizeHarnessName(harness) || "antigravity") {
+  switch (normalizeHarnessName(harness) || "default") {
     case "claude-code":
       return "Claude Code Agent";
     case "codex":
@@ -364,6 +389,8 @@ export function defaultAgentName(harness) {
       return "Gemini CLI Agent";
     case "antigravity":
       return "Antigravity Agent";
+    case "grok-bot":
+      return "Grok Bot Agent";
     default:
       return "Who Agent";
   }

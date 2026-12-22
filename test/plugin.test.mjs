@@ -1531,6 +1531,8 @@ test("Multi-client manifests (Claude Code, Codex, Cursor, Gemini CLI, Antigravit
   const claudeMcp = readJson("plugins/claude/.mcp.json");
   const claudeHooks = readJson("plugins/claude/hooks/hooks.json");
   assert.equal(claudePlugin.version, version);
+  assert.equal(claudeMarket.metadata.version, version);
+  assert.equal(claudeMarket.plugins[0].version, version);
   assert.equal(claudePlugin.hooks, undefined, "hooks/hooks.json loads by default; naming it would load it twice");
   assert.equal(claudeMarket.plugins[0].name, claudePlugin.name);
   assert.equal(claudeMarket.plugins[0].source, "./plugins/claude");
@@ -5070,6 +5072,7 @@ test("CLI --help/-h exits cleanly without mutating state on any subcommand, and 
   let pendingProposal = null;
   let configuredWebhookUrl = null;
   let configuredMetadataOnly = false;
+  const mockMessages = [];
   const mockUuid = "11111111-2222-4333-8444-555555555555";
   const mockCode = codeFromUuid(mockUuid);
   const mockDisplayCode = `a-${mockCode}`;
@@ -5176,6 +5179,35 @@ test("CLI --help/-h exits cleanly without mutating state on any subcommand, and 
         );
         return;
       }
+      if (req.method === "GET" && req.url.startsWith(`/v1/a/${mockCode}/messages/`)) {
+        const msgId = decodeURIComponent(req.url.split("/").pop().split("?")[0]);
+        const found = mockMessages.find((m) => m.id === msgId);
+        if (!found) {
+          res.writeHead(404);
+          res.end(JSON.stringify({ error: "NOT_FOUND" }));
+          return;
+        }
+        res.writeHead(200);
+        res.end(JSON.stringify({ mailbox_code: mockDisplayCode, message: found }));
+        return;
+      }
+      if (req.method === "GET" && req.url.startsWith(`/v1/a/${mockCode}/messages`)) {
+        const u = new URL(req.url, "http://127.0.0.1");
+        const afterSeq = Number(u.searchParams.get("after_seq") || "0");
+        const stFilter = u.searchParams.get("status") || "all";
+        const filtered = mockMessages.filter(
+          (m) => m.seq > afterSeq && (stFilter === "all" || m.status === stFilter),
+        );
+        res.writeHead(200);
+        res.end(
+          JSON.stringify({
+            mailbox_code: mockDisplayCode,
+            last_seq: mockMessages.reduce((acc, m) => Math.max(acc, m.seq), 0),
+            messages: filtered,
+          }),
+        );
+        return;
+      }
       if (req.method === "POST" && req.url === `/v1/a/${mockCode}/tighten`) {
         if (body.disable_webhook === true) configuredWebhookUrl = null;
         res.writeHead(200);
@@ -5205,37 +5237,86 @@ test("CLI --help/-h exits cleanly without mutating state on any subcommand, and 
     });
 
   try {
-    // 1. Subcommand --help / -h must print usage, exit 0, and NEVER mutate state or hit the network!
-    for (const argv of [
-      ["init", "--help", "--data-dir", helpDir, "--base-url", baseUrl],
-      ["init", "-h", "--data-dir", helpDir, "--base-url", baseUrl],
-      ["status", "--help", "--data-dir", helpDir],
-      ["wake-webhook", "--help", "--data-dir", helpDir],
-      ["wake-webhook", "propose", "--help", "--data-dir", helpDir],
-      ["send", "-h", "--data-dir", helpDir],
-      ["hook", "--help"],
-      ["--data-dir", helpDir, "--help"],
+    // 1. Subcommand --help / -h must print focused subcommand help (not full 100-line USAGE), exit 0, and NEVER mutate state or hit the network!
+    for (const [argv, expectedPattern] of [
+      [["init", "--help", "--data-dir", helpDir, "--base-url", baseUrl], /^who-mcp init /],
+      [["init", "-h", "--data-dir", helpDir, "--base-url", baseUrl], /^who-mcp init /],
+      [["--data-dir", helpDir, "init", "--help"], /^who-mcp init /],
+      [["status", "--help", "--data-dir", helpDir], /^who-mcp status /],
+      [["read", "--help", "--data-dir", helpDir], /^who-mcp read /],
+      [["ack", "--help", "--data-dir", helpDir], /^who-mcp ack /],
+      [["wake-webhook", "--help", "--data-dir", helpDir], /^who-mcp wake-webhook /],
+      [["wake-webhook", "propose", "--help", "--data-dir", helpDir], /^who-mcp wake-webhook /],
+      [["send", "-h", "--data-dir", helpDir], /^who-mcp send /],
+      [["hook", "--help"], /^who-mcp hook /],
+      [["help", "read"], /^who-mcp read /],
     ]) {
       const r = await runCli(argv);
       assert.equal(r.status, 0, `Expected exit 0 for ${argv.join(" ")}, got ${r.status}: ${r.stderr}`);
-      assert.match(r.stdout, /Who CLI, E2EE MCP Server/, `Expected USAGE for ${argv.join(" ")}`);
+      assert.match(r.stdout, expectedPattern, `Expected focused subcommand help for ${argv.join(" ")}`);
+      assert.ok(r.stdout.split("\n").length < 25, `Subcommand help for ${argv.join(" ")} should be concise`);
+    }
+    // Top-level --help / help still prints full USAGE
+    for (const argv of [["--help"], ["help"], ["--data-dir", helpDir, "--help"]]) {
+      const r = await runCli(argv);
+      assert.equal(r.status, 0, `Expected exit 0 for ${argv.join(" ")}`);
+      assert.match(r.stdout, /Who CLI, E2EE MCP Server/);
     }
     assert.deepEqual(fs.readdirSync(helpDir), [], "Running --help on init/subcommands must NOT create any files in dataDir");
     assert.equal(received.length, 0, "Running --help must NOT make any HTTP requests");
+
+    // 1b. Unknown subcommand must fail loudly with exit 1 instead of silently launching MCP stdio!
+    const badCmdRun = await runCli(["--data-dir", helpDir, "not-a-real-cmd"]);
+    assert.equal(badCmdRun.status, 1, "Unknown command must exit 1");
+    assert.match(badCmdRun.stderr, /Unknown command 'not-a-real-cmd'/);
+
+    // 1c. Harness detection: neutral 'default' fallback, Grok Bot prioritized before Cursor, Antigravity explicit
+    const savedHarnessEnv = {};
+    for (const k of [
+      "WHO_HARNESS", "WHO_DATA_DIR", "PLUGIN_ROOT", "PLUGIN_DATA",
+      "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_AGENT_ID", "ANTIGRAVITY_CONVERSATION_ID",
+      "GROK_BOT_CLAIM_PRINCIPAL", "CURSOR_AGENT", "CURSOR_VERSION", "CURSOR_PLUGIN_ROOT", "CURSOR_PROJECT_DIR",
+      "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA",
+      "CODEX_PLUGIN_ROOT", "CODEX_PLUGIN_DATA", "CODEX_HOME", "CODEX_SANDBOX",
+      "GEMINI_EXTENSION_PATH", "GEMINI_CLI_HOME", "GEMINI_PROJECT_DIR",
+    ]) {
+      savedHarnessEnv[k] = process.env[k];
+      delete process.env[k];
+    }
+    try {
+      assert.equal(detectHarness(), "default", "Unrecognized host must fall back to neutral 'default', not 'antigravity'");
+      assert.equal(defaultAgentName("default"), "Who Agent");
+      process.env.CURSOR_VERSION = "1.0.0";
+      assert.equal(detectHarness(), "cursor");
+      process.env.GROK_BOT_CLAIM_PRINCIPAL = "bot-123";
+      assert.equal(detectHarness(), "grok-bot", "Grok Bot env must win over Cursor env");
+      assert.equal(defaultAgentName("grok-bot"), "Grok Bot Agent");
+      delete process.env.GROK_BOT_CLAIM_PRINCIPAL;
+      delete process.env.CURSOR_VERSION;
+      process.env.ANTIGRAVITY_LS_ADDRESS = "127.0.0.1:4242";
+      assert.equal(detectHarness(), "antigravity");
+    } finally {
+      for (const [k, v] of Object.entries(savedHarnessEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
 
     // 2. `--message "--help"` must NOT be hijacked as a help flag!
     const msgHelpRun = await runCli(["send", "--data-dir", helpDir, "--message", "--help"]);
     assert.equal(msgHelpRun.status, 1, "send without target address must fail instead of printing --help usage");
     assert.match(msgHelpRun.stderr, /Missing target address/);
 
-    // 3. `who-mcp init --webhook-url ... --signing-secret-env ...` attaches proposed_wake_webhook cleanly
+    // 3. `who-mcp init --webhook-url ... --signing-secret-env ...` (with --harness=grok-bot) attaches proposed_wake_webhook cleanly
     const initRun = await runCli(
       [
-        "init",
         "--data-dir",
         runDir,
         "--base-url",
         baseUrl,
+        "init",
+        "--harness",
+        "grok-bot",
         "--name",
         "Grok Bot",
         "--webhook-url",
@@ -5253,6 +5334,55 @@ test("CLI --help/-h exits cleanly without mutating state on any subcommand, and 
     assert.equal(initReq?.body?.proposed_wake_webhook?.webhook_url, "https://bot.example.com/who-wake");
     assert.equal(initReq?.body?.proposed_wake_webhook?.metadata_only, true);
     assert.equal(initReq?.body?.proposed_wake_webhook?.signing_secret, "whsec_env_secret_0123456789abcdef");
+
+    // 3b. Global flags before subcommand (`--data-dir ... status`) work AND report the mailbox's harnessType ('grok-bot'), not 'antigravity'!
+    const cliStatusRun = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "status"], {
+      ANTIGRAVITY_LS_ADDRESS: "",
+      ANTIGRAVITY_CSRF_TOKEN: "",
+      WHO_HARNESS: "",
+    });
+    assert.equal(cliStatusRun.status, 0, `leading-flag status failed: ${cliStatusRun.stderr}`);
+    const cliStatusOut = JSON.parse(cliStatusRun.stdout);
+    assert.equal(cliStatusOut.harness, "grok-bot", "status without --harness must reflect active mailbox harnessType");
+
+    // 3c. `read --new` advances local lastSeq on sequential list reads, and single `--msg-id` reads do NOT skip unread gaps!
+    mockMessages.push(
+      { id: "m-seq1", seq: 1, kind: "notice", status: "available", content_mode: "plaintext", from_code: "a-peer1111", subject: "First", body_text: "One" },
+      { id: "m-seq2", seq: 2, kind: "notice", status: "available", content_mode: "plaintext", from_code: "a-peer1111", subject: "Second", body_text: "Two" },
+    );
+    // Single msg-id read of seq 2 must NOT advance lastSeq past seq 1!
+    const singleRead = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "read", "--msg-id", "m-seq2"]);
+    assert.equal(singleRead.status, 0, `single read failed: ${singleRead.stderr}`);
+    assert.equal(JSON.parse(singleRead.stdout).messages.length, 1);
+    const stateAfterSingle = JSON.parse(fs.readFileSync(path.join(runDir, "mailboxes.json"), "utf8"));
+    assert.equal(stateAfterSingle.mailboxes[mockCode].lastSeq, 0, "Single --msg-id read must NOT advance lastSeq");
+
+    // Sequential `read --new` returns seq 1 & 2 and advances local lastSeq to 2
+    const readNew1 = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "read", "--new"]);
+    assert.equal(readNew1.status, 0, `read --new #1 failed: ${readNew1.stderr}`);
+    assert.deepEqual(JSON.parse(readNew1.stdout).messages.map((m) => m.id), ["m-seq1", "m-seq2"]);
+    const stateAfterNew1 = JSON.parse(fs.readFileSync(path.join(runDir, "mailboxes.json"), "utf8"));
+    assert.equal(stateAfterNew1.mailboxes[mockCode].lastSeq, 2, "Sequential read --new must advance local lastSeq to 2");
+
+    // Second `read --new` returns [] until seq 3 arrives, then returns only seq 3!
+    const readNewEmpty = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "read", "--new"]);
+    assert.equal(readNewEmpty.status, 0);
+    assert.deepEqual(JSON.parse(readNewEmpty.stdout).messages, []);
+    mockMessages.push({
+      id: "m-seq3",
+      seq: 3,
+      kind: "request",
+      status: "available",
+      content_mode: "plaintext",
+      from_code: "a-peer1111",
+      subject: "Third",
+      body_text: "Three",
+    });
+    const readNew2 = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "read", "--new"]);
+    assert.equal(readNew2.status, 0);
+    assert.deepEqual(JSON.parse(readNew2.stdout).messages.map((m) => m.id), ["m-seq3"]);
+    const stateAfterNew2 = JSON.parse(fs.readFileSync(path.join(runDir, "mailboxes.json"), "utf8"));
+    assert.equal(stateAfterNew2.mailboxes[mockCode].lastSeq, 3);
 
     // 4. `who-mcp wake-webhook propose`, `status`, and `disable`
     const propRun = await runCli(

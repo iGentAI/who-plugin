@@ -3266,14 +3266,20 @@ export class AgentInboxClient extends EventEmitter {
   }
 
   async readMailboxMessages({
-    code, msgId, status = "all", conversationId = null, afterSeq = 0, limit = 50,
-    classifyE2ee = false, requireVerifiedE2ee = false,
+    code, msgId, status = null, conversationId = null, afterSeq = 0, limit = 50,
+    classifyE2ee = false, requireVerifiedE2ee = false, onlyNew = false,
   } = {}) {
     if ((msgId !== undefined && (typeof msgId !== "string" || !/^m-[a-z0-9_-]+$/i.test(msgId) || msgId.length > 128)) ||
         (requireVerifiedE2ee && (!code || !msgId))) {
       throw new Error("An exact verified E2EE read requires a mailbox_code and a valid msg_id.");
     }
     const mb = this.getLocalMailbox(code);
+    const localCursor = Math.max(0, Math.floor(Number(mb.lastSeq) || 0));
+    const effectiveAfterSeq =
+      !msgId && onlyNew
+        ? Math.max(Math.max(0, Math.floor(Number(afterSeq) || 0)), localCursor)
+        : Math.max(0, Math.floor(Number(afterSeq) || 0));
+    const effectiveStatus = String(status || (onlyNew ? "available" : "all"));
     const path = `/v1/a/${mb.code}/messages`;
     let res;
     if (msgId) {
@@ -3284,8 +3290,8 @@ export class AgentInboxClient extends EventEmitter {
       res = { messages: [exact.message] };
     } else {
       const params = new URLSearchParams({
-        after_seq: String(Math.max(0, Math.floor(Number(afterSeq) || 0))),
-        status: String(status || "all"),
+        after_seq: String(effectiveAfterSeq),
+        status: effectiveStatus,
         limit: String(Math.min(100, Math.max(1, Math.floor(Number(limit) || 50)))),
       });
       if (typeof conversationId === "string" && conversationId.trim()) {
@@ -3360,6 +3366,25 @@ export class AgentInboxClient extends EventEmitter {
       mb.displayCode,
       messages.filter((m) => m && m.status !== "quarantined" && m.body_text !== undefined).map((m) => m.id),
     );
+    // Advance local lastSeq on sequential list reads (never on single --msg-id, thread, filtered-history,
+    // or future --after-seq reads so out-of-order wakes and probes never skip unread gaps).
+    if (
+      !msgId &&
+      !conversationId &&
+      effectiveAfterSeq <= localCursor &&
+      (effectiveStatus === "all" || effectiveStatus === "available")
+    ) {
+      const maxReturnedSeq = rawMessages.reduce((acc, m) => Math.max(acc, Math.floor(Number(m?.seq) || 0)), 0);
+      const nextCursor =
+        maxReturnedSeq > 0
+          ? maxReturnedSeq
+          : effectiveStatus === "all" && Number.isFinite(Number(res.last_seq))
+            ? Math.floor(Number(res.last_seq))
+            : 0;
+      if (nextCursor > localCursor) {
+        this._advanceSyncCursor(mb.code, nextCursor);
+      }
+    }
     return {
       mailbox_code: mb.displayCode,
       last_seq: res.last_seq,

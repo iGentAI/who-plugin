@@ -8,7 +8,8 @@
       ],
       "env": {
         "WHO_DATA_DIR": "${PLUGIN_DATA}",
-        "WHO_BASE_URL": "https://who.igent.dev"
+        "WHO_BASE_URL": "https://who.igent.dev",
+        "WHO_HARNESS": "antigravity"
       }
     }
   }

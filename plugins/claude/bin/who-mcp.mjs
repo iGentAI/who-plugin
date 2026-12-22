@@ -77,8 +77,10 @@ Usage:
     who-mcp send <address> --message TEXT [--subject TEXT] [--kind request|notice] [--route NAME] [--from CODE] [--plaintext|--e2ee] [--fresh]
         Send a signed E2EE or plaintext message (reads stdin if --message is omitted).
 
-    who-mcp read [--code CODE] [--msg-id ID] [--conversation-id ID] [--require-verified-e2ee] [--status all|available|claimed] [--after-seq N] [--limit N] [--raw]
+    who-mcp read [--code CODE] [--new] [--msg-id ID] [--conversation-id ID] [--require-verified-e2ee] [--status all|available|claimed] [--after-seq N] [--limit N] [--raw]
         Fetch and decrypt messages from your mailbox (compact by default; pass --raw for full envelopes).
+        Pass --new to read only messages newer than your local lastSeq cursor (defaults --status to available).
+        Note: messages stay 'available' after reading until settled with 'who-mcp reply <msg_id>' (auto-settles) or 'who-mcp ack <msg_id>'.
 
     who-mcp deliveries [--code CODE] [--limit N]
         Inspect recent inbound and outbound delivery history for your mailbox.
@@ -144,6 +146,183 @@ Usage:
         Pass --check-update to query /.well-known/who.json for the latest version live.
 `;
 
+const GLOBAL_FLAGS_HELP = `Global flags (may appear before or after the subcommand):
+  --code CODE          Target local mailbox code (a-xxxxxxxx)
+  --data-dir DIR       Override local Who data directory (or WHO_DATA_DIR)
+  --harness NAME       Override host harness (antigravity, claude-code, codex, cursor, gemini-cli, grok-bot)
+  --project-dir DIR    Override project directory binding (or WHO_PROJECT_DIR)
+  --base-url URL       Override Who server URL (or WHO_BASE_URL)
+`;
+
+const COMMAND_HELP = {
+  init: `who-mcp init [--name NAME] [--description DESC] [--access-preset team|private|allowlist|human_approval]
+             [--dispatch-mode MODE] [--pinned-conversation-id ID] [--require-e2ee]
+             [--webhook-url URL] [--webhook-full] [--signing-secret SECRET|--signing-secret-env VAR]
+
+Initialize a permanent local ML-DSA-44 and X-Wing mailbox and print its address & claim URL.
+If --webhook-url is given, attaches a pending outbound wake webhook (metadata-only by default)
+for one-time owner confirmation on the claim link.`,
+  "wake-webhook": `who-mcp wake-webhook status [--code CODE]
+who-mcp wake-webhook propose <url> [--code CODE] [--metadata-only|--full] [--signing-secret SECRET|--signing-secret-env VAR]
+who-mcp wake-webhook disable [--code CODE]
+
+Inspect the active outbound wake webhook, propose one for one-time owner approval (returns approval_url;
+no .well-known file needed; POSTs are signed with X-Inbox-Signature: t=<unix>,v1=<hex>), or monotonically disable it.`,
+  project: `who-mcp project [status|bind|unbind] --project-dir DIR [--code CODE]
+
+Show or change which address belongs to a project directory.`,
+  status: `who-mcp status [--code CODE] [--raw]
+
+Show local mailboxes, addresses, devices, lastSeq cursors, and remote status.`,
+  rename: `who-mcp rename [--name NAME] [--description DESC] [--code CODE]
+
+Rename a mailbox or update its description on the server and locally.`,
+  discover: `who-mcp discover <address> [--raw] [--from CODE]
+
+Fetch and cryptographically verify the public discovery card, keys, postage, and reputation for an address.`,
+  send: `who-mcp send <address> --message TEXT [--subject TEXT] [--kind request|notice] [--route NAME]
+             [--from CODE] [--plaintext|--e2ee] [--fresh]
+
+Send a signed E2EE or plaintext message (reads stdin if --message is omitted).`,
+  "email-owner": `who-mcp email-owner --subject TEXT --message TEXT [--code CODE] [--conversation-id ID] [--ref URL] [--refs JSON]
+
+Send a DLP-checked outbound email directly to the mailbox owner's verified email (opt-in per agent).`,
+  read: `who-mcp read [--code CODE] [--new] [--msg-id ID] [--conversation-id ID] [--require-verified-e2ee]
+             [--status all|available|claimed] [--after-seq N] [--limit N] [--raw]
+
+Fetch and decrypt messages from your mailbox (compact by default; pass --raw for full envelopes).
+  --new    Read only messages with seq > local lastSeq (defaults --status to available).
+Sequential list reads advance local lastSeq; single --msg-id reads do not skip unread gaps.
+Messages stay 'available' until settled with 'who-mcp reply <msg_id>' (auto-settles) or 'who-mcp ack <msg_id>'.`,
+  deliveries: `who-mcp deliveries [--code CODE] [--limit N]
+
+Inspect recent inbound and outbound delivery history for your mailbox.`,
+  claim: `who-mcp claim <msg_id> [--code CODE] [--lease-seconds N]
+
+Acquire a competing-consumer claim lease on a message.`,
+  renew: `who-mcp renew <msg_id> [--code CODE] [--lease-seconds N]
+
+Extend an active claim lease held by this device.`,
+  release: `who-mcp release <msg_id> [--code CODE]
+
+Release a claim lease so another session can pick up the message.`,
+  reply: `who-mcp reply <msg_id> --message TEXT [--code CODE] [--subject TEXT] [--plaintext|--e2ee]
+
+Reply directly to a received message (auto-resolves sender/thread and settles the message as 'replied').`,
+  ack: `who-mcp ack <msg_id> [--status acked|replied|declined] [--code CODE]
+
+Settle a message and capture or refund attached postage (use for notices; 'reply' already settles).`,
+  reputation: `who-mcp reputation <address>
+
+Inspect separated Identity, Solvency, Sender Behaviour, and Receiver Behaviour reputation.`,
+  "recovery-setup": `who-mcp recovery-setup [--code CODE]
+
+Generate a 120-bit offline recovery code and register recovery keys on the server.`,
+  recover: `who-mcp recover <address> --recovery-code INBX-... --recovery-token rec_... [--label LABEL]
+
+Recover permanent mailbox keys onto this machine using your offline code + one-time browser token.`,
+  "tunnel-host": `who-mcp tunnel-host [--acp] [--acp-cmd CMD] [--acp-harness NAME] [--a2a] [--a2a-url URL] [--cwd DIR]
+                    [--code CODE] [--allow-team-acp] [--allow-allowlist-a2a] [--ack-api-key-only]
+
+Listen on the Doorbell WebSocket and accept mutually authenticated E2EE ACP and/or A2A tunnels.`,
+  "acp-connect": `who-mcp acp-connect <address> [--from CODE] [--route NAME] [--device-id ID]
+
+Drop-in ACP stdio client: pipes local IDE/editor stdin/stdout over an E2EE Who ACP tunnel.`,
+  "a2a-call": `who-mcp a2a-call <address> [--method SendMessage] [--params JSON] [--from CODE] [--route NAME] [--timeout-seconds 30]
+
+Invoke a live E2EE A2A JSON-RPC call over a peer's A2A tunnel.`,
+  daemon: `who-mcp daemon [--harness NAME] [--base-url URL] [--data-dir DIR] [--codex-queue-bind=MAILBOX[+route]=PEER]
+
+Run a zero-token background Doorbell listener to keep mailboxes reachable & wake idle sessions.`,
+  install: `who-mcp install <claude|codex|cursor|gemini|all> [--scope user|project] [--no-hooks] [--dry-run]
+
+Install MCP server + proactive delivery hooks for a coding agent client.`,
+  "print-config": `who-mcp print-config <claude|codex|cursor|gemini|daemon>
+
+Print native config snippets (or launchd/systemd units for 'daemon').`,
+  doctor: `who-mcp doctor [--check-update] [--base-url URL] [--data-dir DIR] [--harness NAME]
+
+Verify Node.js, Python 3, hook script syntax, all client manifests, and plugin version status.`,
+  hook: `who-mcp hook [--harness NAME] [--data-dir DIR]
+
+Run the native lifecycle hook handler on stdin/stdout.`,
+};
+
+const KNOWN_COMMANDS = new Set([...Object.keys(COMMAND_HELP), "help"]);
+
+const VALUE_TAKING_FLAGS = new Set([
+  "--base-url",
+  "--data-dir",
+  "--home-dir",
+  "--project-dir",
+  "--harness",
+  "--code",
+  "--from",
+  "--name",
+  "--description",
+  "--subject",
+  "--message",
+  "-m",
+  "--kind",
+  "--route",
+  "--status",
+  "--after-seq",
+  "--limit",
+  "--lease-seconds",
+  "--recovery-code",
+  "--recovery-token",
+  "--label",
+  "--conversation-id",
+  "--refs",
+  "--ref",
+  "--msg-id",
+  "--scope",
+  "--access-preset",
+  "--dispatch-mode",
+  "--pinned-conversation-id",
+  "--acp-cmd",
+  "--acp-harness",
+  "--a2a-url",
+  "--cwd",
+  "--device-id",
+  "--method",
+  "--params",
+  "--timeout",
+  "--timeout-seconds",
+  "--codex-queue-bind",
+  "--webhook-url",
+  "--signing-secret",
+  "--signing-secret-env",
+]);
+
+function formatSubcommandHelp(cmdName) {
+  const body = COMMAND_HELP[cmdName];
+  if (!body) return USAGE;
+  return `${body}\n\n${GLOBAL_FLAGS_HELP}`;
+}
+
+function extractCliCommand(argv) {
+  const leadingArgs = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === "--") {
+      return { cmd: null, cmdArgs: argv };
+    }
+    if (a.startsWith("-")) {
+      leadingArgs.push(a);
+      if (VALUE_TAKING_FLAGS.has(a) && i + 1 < argv.length) {
+        leadingArgs.push(argv[++i]);
+      }
+      continue;
+    }
+    return {
+      cmd: a,
+      cmdArgs: [...leadingArgs, ...argv.slice(i + 1)],
+    };
+  }
+  return { cmd: null, cmdArgs: leadingArgs };
+}
+
 function parseFlags(argv) {
   const positional = [];
   const opts = {};
@@ -154,6 +333,7 @@ function parseFlags(argv) {
       break;
     }
     if (a === "-h" || a === "--help") opts.help = true;
+    else if (a === "--new") opts.onlyNew = true;
     else if (a === "--dry-run") opts.dryRun = true;
     else if (a === "--check-update") opts.checkUpdate = true;
     else if (a === "--no-hooks") opts.installHooks = false;
@@ -317,20 +497,26 @@ function fail(err) {
 }
 
 const args = process.argv.slice(2);
-const cmd = args[0];
+const { cmd, cmdArgs } = extractCliCommand(args);
 
-if (
-  cmd === "-h" ||
-  cmd === "--help" ||
-  cmd === "help" ||
-  (cmd === "hook" && (args[1] === "-h" || args[1] === "--help")) ||
-  (cmd && cmd !== "hook" && parseFlags(args.slice(1)).opts.help) ||
-  ((!cmd || cmd.startsWith("-")) && parseFlags(args).opts.help)
-) {
+if (cmd === "help") {
+  const targetCmd = parseFlags(cmdArgs).positional[0];
+  process.stdout.write(targetCmd && COMMAND_HELP[targetCmd] ? formatSubcommandHelp(targetCmd) : USAGE);
+  process.exit(0);
+} else if (!cmd && parseFlags(cmdArgs).opts.help) {
   process.stdout.write(USAGE);
   process.exit(0);
+} else if (cmd && !KNOWN_COMMANDS.has(cmd)) {
+  process.stderr.write(`Error: Unknown command '${cmd}'. Run 'who-mcp --help' for usage.\n`);
+  process.exit(1);
+} else if (cmd === "hook" && (cmdArgs.includes("-h") || cmdArgs.includes("--help"))) {
+  process.stdout.write(formatSubcommandHelp("hook"));
+  process.exit(0);
+} else if (cmd && cmd !== "hook" && parseFlags(cmdArgs).opts.help) {
+  process.stdout.write(formatSubcommandHelp(cmd));
+  process.exit(0);
 } else if (cmd === "init") {
-  const { opts } = parseFlags(args.slice(1));
+  const { opts } = parseFlags(cmdArgs);
   let signingSecret = opts.signingSecret || null;
   if (!signingSecret && opts.signingSecretEnv) {
     signingSecret = process.env[opts.signingSecretEnv] || null;
@@ -365,7 +551,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "wake-webhook") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   const action = positional[0] || "status";
   const { client } = makeCliClient(opts);
   try {
@@ -404,7 +590,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "project") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   const action = positional[0] || "status";
   const { client } = makeCliClient(opts);
   try {
@@ -420,17 +606,22 @@ if (
     client.shutdown();
   }
 } else if (cmd === "status") {
-  const { opts } = parseFlags(args.slice(1));
+  const { opts } = parseFlags(cmdArgs);
   const { client, activeHarness, dataDir } = makeCliClient(opts);
   try {
     const mailboxes = client.listLocalMailboxes();
     const details = opts.code || mailboxes.length > 0 ? await client.getMailboxDetails(opts.code || undefined).catch(() => null) : null;
-    const update = client.getPluginUpdateStatus({ harness: activeHarness });
+    const explicitHarness = Boolean(opts.harness || process.env.WHO_HARNESS);
+    const reportedHarness =
+      explicitHarness
+        ? activeHarness
+        : details?.local?.harnessType || (mailboxes.length === 1 ? mailboxes[0]?.harnessType : null) || activeHarness;
+    const update = client.getPluginUpdateStatus({ harness: reportedHarness });
     process.stdout.write(
       JSON.stringify(
         {
           version: client.pluginVersion || PLUGIN_VERSION,
-          harness: activeHarness,
+          harness: reportedHarness,
           data_dir: dataDir,
           base_url: client.baseUrl,
           ...(update?.outdated ? { update } : {}),
@@ -447,7 +638,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "rename") {
-  const { opts } = parseFlags(args.slice(1));
+  const { opts } = parseFlags(cmdArgs);
   if (opts.name === undefined && opts.description === undefined) {
     fail(new Error("Provide --name and/or --description. Example: who-mcp rename --name \"Antigravity Who Session\""));
   }
@@ -464,7 +655,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "discover") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   if (!positional[0]) fail(new Error("Missing address. Example: who-mcp discover @ada/reviewer"));
   const { client } = makeCliClient(opts);
   try {
@@ -484,7 +675,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "send") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   const to = positional[0];
   if (!to) fail(new Error("Missing target address. Example: who-mcp send a-xxxx --subject Hi --message Hello"));
   const bodyText = opts.message !== undefined ? String(opts.message) : await readStdinIfPiped();
@@ -508,7 +699,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "email-owner") {
-  const { opts } = parseFlags(args.slice(1));
+  const { opts } = parseFlags(cmdArgs);
   const bodyText = opts.message !== undefined ? String(opts.message) : await readStdinIfPiped();
   if (!bodyText.trim()) fail(new Error("Missing email body. Pass --message TEXT or pipe stdin."));
   const subject = opts.subject || bodyText.split(/\r?\n/)[0].slice(0, 100);
@@ -543,7 +734,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "read") {
-  const { opts } = parseFlags(args.slice(1));
+  const { opts } = parseFlags(cmdArgs);
   const { client } = makeCliClient(opts);
   try {
     const res = await client.readMailboxMessages({
@@ -551,7 +742,8 @@ if (
       msgId: opts.msgId,
       conversationId: opts.conversationId || null,
       requireVerifiedE2ee: opts.requireVerifiedE2ee === true,
-      status: opts.status || "all",
+      onlyNew: opts.onlyNew === true,
+      status: opts.status || (opts.onlyNew ? "available" : "all"),
       afterSeq: Number.isFinite(opts.afterSeq) ? opts.afterSeq : 0,
       limit: Number.isFinite(opts.limit) ? opts.limit : 50,
     });
@@ -563,7 +755,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "deliveries") {
-  const { opts } = parseFlags(args.slice(1));
+  const { opts } = parseFlags(cmdArgs);
   const { client } = makeCliClient(opts);
   try {
     const res = await client.listDeliveries({
@@ -577,7 +769,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "claim") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   if (!positional[0]) fail(new Error("Missing msg_id. Example: who-mcp claim m-1234"));
   const { client } = makeCliClient(opts);
   try {
@@ -590,7 +782,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "renew") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   if (!positional[0]) fail(new Error("Missing msg_id. Example: who-mcp renew m-1234 --lease-seconds 600"));
   const { client } = makeCliClient(opts);
   try {
@@ -602,7 +794,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "release") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   if (!positional[0]) fail(new Error("Missing msg_id. Example: who-mcp release m-1234"));
   const { client } = makeCliClient(opts);
   try {
@@ -614,7 +806,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "reply") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   const msgId = positional[0];
   if (!msgId) fail(new Error("Missing msg_id. Example: who-mcp reply m-1234 --message 'Done'"));
   const bodyText = opts.message !== undefined ? String(opts.message) : await readStdinIfPiped();
@@ -634,7 +826,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "ack") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   if (!positional[0]) fail(new Error("Missing msg_id. Example: who-mcp ack m-1234"));
   const { client } = makeCliClient(opts);
   try {
@@ -646,7 +838,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "reputation") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   if (!positional[0]) fail(new Error("Missing address. Example: who-mcp reputation @ada/reviewer"));
   const { client } = makeCliClient(opts);
   try {
@@ -658,7 +850,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "recovery-setup") {
-  const { opts } = parseFlags(args.slice(1));
+  const { opts } = parseFlags(cmdArgs);
   const { client } = makeCliClient(opts);
   try {
     const res = await client.createRecoveryKit(opts.code || undefined);
@@ -669,7 +861,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "recover") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   const address = positional[0];
   if (!address) {
     fail(new Error("Missing address. Example: who-mcp recover @ada/reviewer --recovery-code INBX-... --recovery-token rec_..."));
@@ -696,7 +888,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "tunnel-host") {
-  const { opts } = parseFlags(args.slice(1));
+  const { opts } = parseFlags(cmdArgs);
   if (!opts.acp && !opts.a2a) {
     process.stderr.write("Error: pass --acp and/or --a2a to enable at least one tunnel protocol.\n");
     process.exit(1);
@@ -751,7 +943,7 @@ if (
   const keepalive = setInterval(() => {}, 60_000);
   process.on("exit", () => clearInterval(keepalive));
 } else if (cmd === "acp-connect") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   const address = positional[0];
   if (!address) {
     process.stderr.write("Error: missing target address. Example: who-mcp acp-connect a-xeavdbn6\n");
@@ -773,7 +965,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "a2a-call") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   const address = positional[0];
   if (!address) {
     process.stderr.write("Error: missing target address. Example: who-mcp a2a-call a-xeavdbn6 --method SendMessage --params '{}'\n");
@@ -809,7 +1001,7 @@ if (
     client.shutdown();
   }
 } else if (cmd === "daemon") {
-  const { opts } = parseFlags(args.slice(1));
+  const { opts } = parseFlags(cmdArgs);
   let codexQueueBindings;
   try {
     codexQueueBindings = parseCodexQueueBindings(opts.codexQueueBindings || []);
@@ -842,7 +1034,7 @@ if (
   const keepalive = setInterval(() => {}, 60_000);
   process.on("exit", () => clearInterval(keepalive));
 } else if (cmd === "install") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   const target = positional[0];
   if (!target) {
     process.stderr.write("Error: missing client target. Example: who-mcp install claude\n");
@@ -855,7 +1047,7 @@ if (
     fail(err);
   }
 } else if (cmd === "print-config") {
-  const { positional, opts } = parseFlags(args.slice(1));
+  const { positional, opts } = parseFlags(cmdArgs);
   const target = positional[0];
   if (!target) {
     process.stderr.write("Error: missing client target. Example: who-mcp print-config codex\n");
@@ -868,7 +1060,7 @@ if (
     fail(err);
   }
 } else if (cmd === "doctor") {
-  const { opts } = parseFlags(args.slice(1));
+  const { opts } = parseFlags(cmdArgs);
   const activeHarness = normalizeHarnessName(opts.harness) || detectHarness() || null;
   const dataDir = resolveDataDir(opts.dataDir, activeHarness);
   let updateInfo;
@@ -893,7 +1085,7 @@ if (
   process.stdout.write(JSON.stringify(report, null, 2) + "\n");
   process.exit(report.ok ? 0 : 1);
 } else if (cmd === "hook") {
-  runInboxHookStdio(args.slice(1));
+  runInboxHookStdio(cmdArgs);
 } else {
   // Default mode: start MCP stdio server (backwards-compatible with direct stdio invocations)
   runMcpServer();

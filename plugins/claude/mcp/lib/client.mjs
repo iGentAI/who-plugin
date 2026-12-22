@@ -38,6 +38,7 @@ import {
   isValidSigningPublicKey,
   LocalKeyVault,
   normalizeHarnessName,
+  normalizeProfileName,
   scanLocalSecrets,
   serializeValueForDlp,
   sha256Hex,
@@ -382,6 +383,14 @@ export class AgentInboxClient extends EventEmitter {
     super();
     this.dataDir = dataDir;
     this.baseUrl = normalizeBaseUrl(options.baseUrl);
+    this.harness = normalizeHarnessName(options.harness) || detectHarness();
+    this.defaultProfile = normalizeProfileName(options.defaultProfile ?? options.profile ?? null);
+    this.requiresExplicitIdentity =
+      options.requireExplicitIdentity !== undefined
+        ? Boolean(options.requireExplicitIdentity)
+        : this.harness === "grok-bot" ||
+          process.env.WHO_REQUIRE_EXPLICIT_MAILBOX === "1" ||
+          String(process.env.WHO_REQUIRE_EXPLICIT_MAILBOX || "").toLowerCase() === "true";
     this.vault = new LocalKeyVault(dataDir, options);
     this.statePath = path.join(dataDir, "mailboxes.json");
     this.affinityPath = path.join(dataDir, "affinity.json");
@@ -1068,10 +1077,10 @@ export class AgentInboxClient extends EventEmitter {
 
   bindProject({ code = null, projectDir = null } = {}) {
     const ctx = this._projectFromArg(projectDir);
+    const resolvedTarget =
+      code || this.requiresExplicitIdentity || this.defaultProfile ? this.getLocalMailbox(code) : null;
     this._updateState((st) => {
-      const bare = code
-        ? String(code).toLowerCase().replace(/^a-/, "")
-        : this._resolveDefaultMailbox(st, ctx).code;
+      const bare = resolvedTarget ? resolvedTarget.code : this._resolveDefaultMailbox(st, ctx).code;
       if (!bare || !Object.hasOwn(st.mailboxes, bare)) {
         const err = new Error(
           code
@@ -1148,15 +1157,133 @@ export class AgentInboxClient extends EventEmitter {
     return this._loadInboxFile(convId).filter((r) => r.readAt === null && r.hookDeliveredAt === null).length;
   }
 
+  _configuredMailboxOptions(st) {
+    return Object.values(st?.mailboxes || {}).map((m) => ({
+      code: m.displayCode || `a-${m.code}`,
+      profile: m.profile || null,
+      name: m.name || null,
+      url: m.url || null,
+      harness_type: m.harnessType || null,
+    }));
+  }
+
+  _explicitMailboxRequiredError(st, contextLabel = null) {
+    const options = this._configuredMailboxOptions(st);
+    const listed = options.length
+      ? options
+          .map((m) => `${m.code}${m.profile ? ` (profile: ${m.profile})` : ""}${m.name ? ` — ${m.name}` : ""}`)
+          .join(", ")
+      : "none";
+    const prefix = contextLabel ? `${contextLabel}: ` : "";
+    const msg =
+      options.length === 0
+        ? `${prefix}Explicit profile or mailbox_code is required on ${this.harness}. No local Who mailboxes exist in ${this.dataDir} yet — call inbox_init_mailbox(name=..., profile=...) (or 'who-mcp init --profile <name>') to create one for this bot.`
+        : `${prefix}Explicit profile or mailbox_code is required on ${this.harness} (even when only one mailbox exists, because bots share one store). Pass profile="..." or mailbox_code="a-..." (CLI: --profile <name> or --code / --from a-...). Configured mailboxes: ${listed}. Or call inbox_init_mailbox(name=..., profile=...) to create a separate mailbox for this bot.`;
+    const err = new Error(msg);
+    err.code = "EXPLICIT_MAILBOX_REQUIRED";
+    err.payload = {
+      harness: this.harness,
+      explicit_identity_required: true,
+      data_dir: this.dataDir,
+      mailboxes: options,
+    };
+    return err;
+  }
+
+  _findMailboxByProfile(st, profileName) {
+    if (!profileName) return null;
+    for (const mb of Object.values(st?.mailboxes || {})) {
+      if (mb?.profile && String(mb.profile).toLowerCase() === profileName) {
+        return mb;
+      }
+    }
+    return null;
+  }
+
+  resolveMailboxCode({ code = null, profile = null } = {}) {
+    const explicitCode = typeof code === "string" && code.trim() ? code.trim() : null;
+    const normProfile = normalizeProfileName(profile);
+    if (!normProfile) return explicitCode;
+    const st = this._loadState();
+    const byProfile = this._findMailboxByProfile(st, normProfile);
+    if (!byProfile) {
+      const options = this._configuredMailboxOptions(st);
+      const listed = options.length
+        ? options.map((m) => `${m.code}${m.profile ? ` (profile: ${m.profile})` : ""}`).join(", ")
+        : "none";
+      const err = new Error(
+        `Local Who profile '${normProfile}' not found in ${this.dataDir}. Configured mailboxes: ${listed}.`,
+      );
+      err.code = "PROFILE_NOT_FOUND";
+      err.payload = { profile: normProfile, data_dir: this.dataDir, mailboxes: options };
+      throw err;
+    }
+    if (explicitCode) {
+      const bareExplicit = explicitCode.toLowerCase().replace(/^a-/, "");
+      if (bareExplicit !== byProfile.code) {
+        const err = new Error(
+          `Profile '${normProfile}' maps to '${byProfile.displayCode || `a-${byProfile.code}`}', which conflicts with explicit mailbox_code '${explicitCode}'.`,
+        );
+        err.code = "PROFILE_MAILBOX_MISMATCH";
+        err.payload = {
+          profile: normProfile,
+          profile_mailbox: byProfile.displayCode || `a-${byProfile.code}`,
+          mailbox_code: explicitCode,
+        };
+        throw err;
+      }
+    }
+    return byProfile.displayCode || `a-${byProfile.code}`;
+  }
+
+  setMailboxProfile(codeOrNull, profileName, { force = false } = {}) {
+    const target = this.getLocalMailbox(codeOrNull);
+    const norm =
+      profileName === null || profileName === "" ? null : normalizeProfileName(profileName, { required: true });
+    this._updateState((st) => {
+      if (!Object.hasOwn(st.mailboxes, target.code)) {
+        throw new Error(`Local mailbox '${target.displayCode}' not found in ${this.dataDir}.`);
+      }
+      if (norm) {
+        const existing = this._findMailboxByProfile(st, norm);
+        if (existing && existing.code !== target.code) {
+          if (!force) {
+            const err = new Error(
+              `Profile '${norm}' is already assigned to ${existing.displayCode || `a-${existing.code}`}${existing.name ? ` (${existing.name})` : ""}. Choose another profile name or pass force=true.`,
+            );
+            err.code = "PROFILE_ALREADY_IN_USE";
+            err.payload = {
+              profile: norm,
+              existing_mailbox: existing.displayCode || `a-${existing.code}`,
+              target_mailbox: target.displayCode || `a-${target.code}`,
+            };
+            throw err;
+          }
+          st.mailboxes[existing.code].profile = null;
+        }
+      }
+      st.mailboxes[target.code].profile = norm;
+    });
+    this.emit("resource_updated", "who://mailboxes");
+    const updated = this._loadState().mailboxes[target.code];
+    return {
+      code: updated.displayCode || `a-${updated.code}`,
+      profile: updated.profile || null,
+      name: updated.name || null,
+      url: updated.url || null,
+    };
+  }
+
   listLocalMailboxes() {
     const st = this._loadState();
-    const active = this._resolveDefaultMailbox(st).code;
+    const active = this.requiresExplicitIdentity ? null : this._resolveDefaultMailbox(st).code;
     return Object.values(st.mailboxes).map((m) => {
       const sock = this.sockets.get(m.code);
       const pinnedConv = this._effectivePinnedConversation(m);
       const missingRec = pinnedConv ? this._getMissingPinnedTarget(m.code, pinnedConv) : null;
       return {
         ...m,
+        profile: m.profile || null,
         isDefault: st.defaultCode === m.code,
         ...(this.project ? { isProjectMailbox: mailboxProjectKeys(m).includes(this.project.key) } : {}),
         isActive: active === m.code,
@@ -1171,10 +1298,46 @@ export class AgentInboxClient extends EventEmitter {
     });
   }
 
-  getLocalMailbox(codeOrNull, { callerConvId = null } = {}) {
+  getLocalMailbox(codeOrNull, { callerConvId = null, profile = null } = {}) {
     const st = this._loadState();
-    const resolved = codeOrNull
-      ? { code: String(codeOrNull).toLowerCase().replace(/^a-/, ""), source: "explicit" }
+    const explicitCode = typeof codeOrNull === "string" && codeOrNull.trim() ? codeOrNull.trim() : null;
+    const effectiveProfile = normalizeProfileName(profile ?? this.defaultProfile ?? null);
+    if (effectiveProfile) {
+      const byProfile = this._findMailboxByProfile(st, effectiveProfile);
+      if (!byProfile) {
+        const options = this._configuredMailboxOptions(st);
+        const listed = options.length
+          ? options.map((m) => `${m.code}${m.profile ? ` (profile: ${m.profile})` : ""}`).join(", ")
+          : "none";
+        const err = new Error(
+          `Local Who profile '${effectiveProfile}' not found in ${this.dataDir}. Configured mailboxes: ${listed}.`,
+        );
+        err.code = "PROFILE_NOT_FOUND";
+        err.payload = { profile: effectiveProfile, data_dir: this.dataDir, mailboxes: options };
+        throw err;
+      }
+      if (explicitCode) {
+        const bareExplicit = explicitCode.toLowerCase().replace(/^a-/, "");
+        if (bareExplicit !== byProfile.code) {
+          const err = new Error(
+            `Profile '${effectiveProfile}' maps to '${byProfile.displayCode || `a-${byProfile.code}`}', which conflicts with explicit mailbox_code '${explicitCode}'.`,
+          );
+          err.code = "PROFILE_MAILBOX_MISMATCH";
+          err.payload = {
+            profile: effectiveProfile,
+            profile_mailbox: byProfile.displayCode || `a-${byProfile.code}`,
+            mailbox_code: explicitCode,
+          };
+          throw err;
+        }
+      }
+      return byProfile;
+    }
+    if (!explicitCode && this.requiresExplicitIdentity) {
+      throw this._explicitMailboxRequiredError(st);
+    }
+    const resolved = explicitCode
+      ? { code: explicitCode.toLowerCase().replace(/^a-/, ""), source: "explicit" }
       : this._resolveDefaultMailbox(st, this.project, callerConvId);
     const bare = resolved.code;
     if (!bare || !Object.hasOwn(st.mailboxes, bare)) {
@@ -1375,8 +1538,22 @@ export class AgentInboxClient extends EventEmitter {
     policy,
     bindProject,
     proposedWakeWebhook,
+    profile = null,
   } = {}) {
-    const resolvedHarness = harnessType || detectHarness();
+    const resolvedHarness = harnessType || this.harness || detectHarness();
+    const normProfile = normalizeProfileName(profile);
+    if (normProfile) {
+      const stExisting = this._loadState();
+      const conflict = this._findMailboxByProfile(stExisting, normProfile);
+      if (conflict) {
+        const err = new Error(
+          `Profile '${normProfile}' is already assigned to ${conflict.displayCode || `a-${conflict.code}`}${conflict.name ? ` (${conflict.name})` : ""}. Choose a distinct profile name for this bot.`,
+        );
+        err.code = "PROFILE_ALREADY_IN_USE";
+        err.payload = { profile: normProfile, existing_mailbox: conflict.displayCode || `a-${conflict.code}` };
+        throw err;
+      }
+    }
     const resolvedName = name || defaultAgentName(resolvedHarness);
     const resolvedDeviceLabel = deviceLabel || `${os.hostname()} (${resolvedHarness})`;
     const resolvedRouting = this._resolveInitialSessionPin({
@@ -1559,6 +1736,7 @@ export class AgentInboxClient extends EventEmitter {
       baseUrl: resolvedBase,
       name: json.mailbox.name,
       description: json.mailbox.description,
+      ...(normProfile ? { profile: normProfile } : {}),
       harnessType,
       deviceId,
       deviceLabel,
@@ -3621,7 +3799,15 @@ export class AgentInboxClient extends EventEmitter {
     const relPath = `/v1/directory?${params.toString()}`;
 
     const list = this.listLocalMailboxes();
-    if (code || list.length > 0) {
+    if (code || this.defaultProfile) {
+      const mb = this.getLocalMailbox(code);
+      return this._signedFetch({ ...mb, baseUrl: trustedBase }, "GET", relPath);
+    }
+    if (this.requiresExplicitIdentity) {
+      if (scope && String(scope) !== "public") {
+        throw this._explicitMailboxRequiredError(this._loadState(), `directory search (scope=${scope})`);
+      }
+    } else if (list.length > 0) {
       const mb = this.getLocalMailbox(code);
       return this._signedFetch({ ...mb, baseUrl: trustedBase }, "GET", relPath);
     }
@@ -3688,8 +3874,22 @@ export class AgentInboxClient extends EventEmitter {
     baseUrl,
     force = false,
     bindProject,
+    profile = null,
   }) {
-    const resolvedHarness = harnessType || detectHarness();
+    const resolvedHarness = harnessType || this.harness || detectHarness();
+    const normProfile = normalizeProfileName(profile);
+    if (normProfile) {
+      const stExisting = this._loadState();
+      const conflict = this._findMailboxByProfile(stExisting, normProfile);
+      if (conflict) {
+        const err = new Error(
+          `Profile '${normProfile}' is already assigned to ${conflict.displayCode || `a-${conflict.code}`}. Choose a distinct profile name.`,
+        );
+        err.code = "PROFILE_ALREADY_IN_USE";
+        err.payload = { profile: normProfile, existing_mailbox: conflict.displayCode || `a-${conflict.code}` };
+        throw err;
+      }
+    }
     const resolvedLabel = label || `${os.hostname()} (${resolvedHarness})`;
     const resolvedRouting = this._resolveInitialSessionPin({
       harnessType: resolvedHarness,
@@ -3777,6 +3977,7 @@ export class AgentInboxClient extends EventEmitter {
       baseUrl: resolvedBase,
       name: card.name,
       description: card.description || "",
+      ...(normProfile ? { profile: normProfile } : {}),
       harnessType,
       deviceId,
       deviceLabel: label,
@@ -3974,6 +4175,9 @@ export class AgentInboxClient extends EventEmitter {
     if (code && String(code).trim()) {
       return this.getLocalMailbox(code);
     }
+    if (this.defaultProfile || this.requiresExplicitIdentity) {
+      return this.getLocalMailbox(null);
+    }
     const found = this._findLocalMessageById(msgId, null);
     if (found?.mailboxCode) {
       try {
@@ -4059,7 +4263,9 @@ export class AgentInboxClient extends EventEmitter {
           if (rec?.message?.id !== msgId) continue;
           const bareCode = String(rec.mailboxCode || "").replace(/^a-/, "");
           if (preferredCode && bareCode !== preferredCode.replace(/^a-/, "")) {
-            if (!fallback) fallback = { mailboxCode: bareCode, message: rec.message };
+            if (!fallback && !this.requiresExplicitIdentity) {
+              fallback = { mailboxCode: bareCode, message: rec.message };
+            }
             continue;
           }
           return { mailboxCode: bareCode, message: rec.message };
@@ -4072,12 +4278,14 @@ export class AgentInboxClient extends EventEmitter {
   }
 
   async _resolveReceivedMessage(msgId, preferredCode = null) {
-    const localHit = this._findLocalMessageById(msgId, preferredCode);
+    const effectivePreferred =
+      preferredCode || (this.defaultProfile || this.requiresExplicitIdentity ? this.getLocalMailbox(null).code : null);
+    const localHit = this._findLocalMessageById(msgId, effectivePreferred);
     if (localHit) return localHit;
 
     const st = this._loadState();
-    const candidates = preferredCode
-      ? [this.getLocalMailbox(preferredCode)]
+    const candidates = effectivePreferred
+      ? [this.getLocalMailbox(effectivePreferred)]
       : Object.values(st.mailboxes || {});
     for (const mb of candidates) {
       if (!mb) continue;
@@ -4123,6 +4331,9 @@ export class AgentInboxClient extends EventEmitter {
       resolvedTo = null;
     }
     let resolvedFromCode = fromCode || null;
+    if (this.requiresExplicitIdentity || this.defaultProfile) {
+      resolvedFromCode = this.getLocalMailbox(resolvedFromCode).displayCode;
+    }
     let resolvedConvId = conversationId || null;
     let resolvedSubject = subject;
     let originalMsg = this._findLocalMessageById(replyTo, resolvedFromCode)?.message || null;
@@ -5317,7 +5528,7 @@ export class AgentInboxClient extends EventEmitter {
     };
 
     const list = this.listLocalMailboxes();
-    if (mailboxCode || list.length > 0) {
+    if (mailboxCode || this.defaultProfile || (!this.requiresExplicitIdentity && list.length > 0)) {
       try {
         const mb = this.getLocalMailbox(mailboxCode);
         const mbOrigin = mb.baseUrl ? new URL(mb.baseUrl).origin : new URL(this.baseUrl).origin;
@@ -5325,7 +5536,14 @@ export class AgentInboxClient extends EventEmitter {
           return await this._signedFetch(mb, "POST", "/v1/feedback", { body });
         }
       } catch (err) {
-        if (err && (err.status === 400 || err.status === 422 || err.status === 429)) {
+        if (
+          err &&
+          (err.status === 400 ||
+            err.status === 422 ||
+            err.status === 429 ||
+            err.code === "PROFILE_NOT_FOUND" ||
+            err.code === "PROFILE_MAILBOX_MISMATCH")
+        ) {
           throw err;
         }
         // Fall through to anonymous feedback submission if local keys/origin mismatch
@@ -5347,12 +5565,33 @@ export class AgentInboxClient extends EventEmitter {
     return json;
   }
 
-  setLocalRouting(code, { dispatchMode, pinnedConversationId, routeRules, e2eeAiClassify } = {}) {
+  setLocalRouting(code, { dispatchMode, pinnedConversationId, routeRules, e2eeAiClassify, setProfile } = {}) {
+    const resolvedTarget = this.getLocalMailbox(code);
+    const normProfile =
+      setProfile === undefined
+        ? undefined
+        : setProfile === null || setProfile === ""
+          ? null
+          : normalizeProfileName(setProfile, { required: true });
     let updatedMb = null;
     this._updateState((st) => {
-      const bare = code ? String(code).toLowerCase().replace(/^a-/, "") : this._resolveDefaultMailbox(st).code;
+      const bare = resolvedTarget.code;
       if (!bare || !Object.hasOwn(st.mailboxes, bare)) throw new Error(`Local mailbox '${code}' not found.`);
       const mb = st.mailboxes[bare];
+      if (normProfile !== undefined) {
+        if (normProfile) {
+          const conflict = this._findMailboxByProfile(st, normProfile);
+          if (conflict && conflict.code !== bare) {
+            const err = new Error(
+              `Profile '${normProfile}' is already assigned to ${conflict.displayCode || `a-${conflict.code}`}.`,
+            );
+            err.code = "PROFILE_ALREADY_IN_USE";
+            err.payload = { profile: normProfile, existing_mailbox: conflict.displayCode || `a-${conflict.code}` };
+            throw err;
+          }
+        }
+        mb.profile = normProfile;
+      }
       const explicitMode = typeof dispatchMode === "string" && dispatchMode.trim() ? dispatchMode.trim() : null;
       if (explicitMode) mb.dispatchMode = explicitMode;
       if (pinnedConversationId !== undefined) {

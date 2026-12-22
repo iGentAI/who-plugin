@@ -188,10 +188,10 @@ export function normalizeClientTarget(raw) {
   const s = String(raw || "").trim().toLowerCase();
   if (s === "all" || s === "daemon") return s;
   const h = normalizeHarnessName(s);
-  if (h === "claude-code" || h === "codex" || h === "cursor" || h === "gemini-cli") {
+  if (h === "claude-code" || h === "codex" || h === "cursor" || h === "gemini-cli" || h === "grok-bot") {
     return h;
   }
-  throw new Error(`Unknown client '${raw}'. Expected one of: claude, codex, cursor, gemini, all.`);
+  throw new Error(`Unknown client '${raw}'. Expected one of: claude, codex, cursor, gemini, grok-bot, all.`);
 }
 
 export function buildClientConfigSnippets(clientName, opts = {}) {
@@ -348,7 +348,34 @@ export function buildClientConfigSnippets(clientName, opts = {}) {
     };
   }
 
-  throw new Error("Specify a single client (claude, codex, cursor, gemini) for print-config.");
+  if (target === "grok-bot") {
+    return {
+      client: "grok-bot",
+      pluginInstall: [
+        "In Grok Bot, install https://github.com/iGentAI/who-plugin (or Add a custom connector -> Command stdio below).",
+        "On Grok Bot, all bots share one cloud computer; pass --profile <bot-name> (or mailbox_code / from_code) explicitly on every CLI & MCP call.",
+      ],
+      customConnector: {
+        name: "Who",
+        type: "command",
+        command: "node",
+        args: [path.join(pluginRoot, "mcp", "server.mjs"), "--harness=grok-bot", ...(dataDir ? [`--data-dir=${dataDir}`] : [])],
+      },
+      mcpJson: {
+        $schema: "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
+        mcpServers: {
+          who: buildStdioServerSpec(pluginRoot, "grok-bot", baseUrl, dataDir, { includeType: true }),
+        },
+      },
+      cliQuickstart: [
+        "who-mcp init --profile <bot-name> --name '<Bot Name>' --webhook-url '<routine-webhook-url>'",
+        "who-mcp --profile <bot-name> read --new",
+        "who-mcp --profile <bot-name> send <peer-address> --subject '...' --message '...'",
+      ],
+    };
+  }
+
+  throw new Error("Specify a single client (claude, codex, cursor, gemini, grok-bot) for print-config.");
 }
 
 export function installForClient(clientName, opts = {}) {
@@ -517,6 +544,12 @@ export function installForClient(clientName, opts = {}) {
     };
   }
 
+  if (target === "grok-bot") {
+    throw new Error(
+      "Grok Bot plugins are installed via the Grok Bot UI (or Connect apps -> Add a custom connector). Run `who-mcp print-config grok-bot` for ready-to-paste config and CLI steps.",
+    );
+  }
+
   throw new Error(`Unsupported target: ${target}`);
 }
 
@@ -549,6 +582,8 @@ export function runDoctor(opts = {}) {
     layout === "claude-plugin"
       ? [".claude-plugin/plugin.json", ".mcp.json", "hooks/hooks.json"]
       : [
+          "plugin.json",
+          "mcp.json",
           ".antigravity-plugin/plugin.json",
           "mcp_config.json",
           "hooks.json",

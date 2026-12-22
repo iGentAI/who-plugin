@@ -124,9 +124,14 @@ export const TOOL_DEFINITIONS = [
       properties: {
         name: { type: "string", description: "Human-friendly role name (e.g. 'Acme Code Reviewer')." },
         description: { type: "string" },
+        profile: {
+          type: "string",
+          description:
+            "Optional unique local profile slug for this mailbox (e.g. 'chief-of-staff', 'researcher'). Recommended on shared multi-bot hosts like Grok Bot.",
+        },
         harness_type: {
           type: "string",
-          description: "Client harness identifier (auto-detected if omitted: antigravity, claude-code, codex, cursor, gemini-cli).",
+          description: "Client harness identifier (auto-detected if omitted: antigravity, claude-code, codex, cursor, gemini-cli, grok-bot).",
         },
         device_label: { type: "string" },
         dispatch_mode: {
@@ -317,6 +322,11 @@ export const TOOL_DEFINITIONS = [
         status: { type: "string", enum: ["all", "available", "quarantined", "claimed", "acked", "replied"], default: "all" },
         conversation_id: { type: "string", description: "Optional conversation_id filter to inspect messages in a single thread." },
         after_seq: { type: "integer", default: 0 },
+        only_new: {
+          type: "boolean",
+          default: false,
+          description: "Read only messages with seq > local lastSeq (defaults status to 'available').",
+        },
         limit: { type: "integer", default: 30 },
         include_raw: {
           type: "boolean",
@@ -420,6 +430,11 @@ export const TOOL_DEFINITIONS = [
           type: "boolean",
           description:
             "Opt-in (default false): automatically call the 1-shot ZDR AI classification endpoint once per decrypted E2EE message when allow_e2ee_ai_classify is enabled on the mailbox.",
+        },
+        set_profile: {
+          type: "string",
+          description:
+            "Assign or rename this mailbox's local profile slug (e.g. 'chief-of-staff'). Pass '' to clear the profile.",
         },
       },
     },
@@ -539,9 +554,13 @@ export const TOOL_DEFINITIONS = [
       properties: {
         address: { type: "string", description: "Existing mailbox code, alias, or trusted URL (e.g. a-m4ajk8qh)." },
         label: { type: "string", description: "Human label for this machine (e.g. 'MacBook Air')." },
+        profile: {
+          type: "string",
+          description: "Optional unique local profile slug for this linked mailbox (e.g. 'chief-of-staff').",
+        },
         harness_type: {
           type: "string",
-          description: "Client harness identifier (auto-detected if omitted: antigravity, claude-code, codex, cursor, gemini-cli).",
+          description: "Client harness identifier (auto-detected if omitted: antigravity, claude-code, codex, cursor, gemini-cli, grok-bot).",
         },
         dispatch_mode: {
           type: "string",
@@ -948,6 +967,21 @@ export const TOOL_DEFINITIONS = [
   },
 ];
 
+// Expose `profile` selector consistently across every mailbox-scoped or optional-auth tool.
+const PROFILE_SELECTOR_SCHEMA = {
+  type: "string",
+  description:
+    "Named local mailbox profile (e.g. 'chief-of-staff'). Required (or pass mailbox_code / from_code) on shared multi-bot hosts like Grok Bot.",
+};
+const OPTIONAL_AUTH_PROFILE_TOOLS = new Set(["inbox_discover", "inbox_directory_search", "inbox_reputation", "inbox_submit_feedback"]);
+for (const tool of TOOL_DEFINITIONS) {
+  const props = tool?.inputSchema?.properties;
+  if (!props || Object.hasOwn(props, "profile")) continue;
+  if (Object.hasOwn(props, "mailbox_code") || Object.hasOwn(props, "from_code") || OPTIONAL_AUTH_PROFILE_TOOLS.has(tool.name)) {
+    props.profile = PROFILE_SELECTOR_SCHEMA;
+  }
+}
+
 /**
  * Strip bulky base64 cryptographic envelope blobs (`from_sign_pub_key`, `signature`,
  * `ciphertext`, `aad`, `encapsulated_key`, `wrapped_key`, `recipients`) from already-decrypted
@@ -1072,6 +1106,7 @@ async function buildDashboardSnapshot(client, focusCode = null, taskTracker = nu
       detailed.push({
         code: mb.displayCode,
         short_code: mb.code,
+        profile: mb.profile || null,
         url: mb.url,
         alias: info.remote.alias || mb.alias || null,
         claim_url: info.remote.verified_owner ? null : mb.claimUrl,
@@ -1104,6 +1139,7 @@ async function buildDashboardSnapshot(client, focusCode = null, taskTracker = nu
       detailed.push({
         code: mb.displayCode,
         short_code: mb.code,
+        profile: mb.profile || null,
         url: mb.url,
         alias: mb.alias || null,
         claim_url: mb.claimUrl,
@@ -1164,8 +1200,11 @@ export async function handleResourceRead(client, uri) {
 
   if (uri === "who://unread" || uri === "who://quarantine") {
     const targetStatus = uri === "who://quarantine" ? "quarantined" : "available";
+    const targetMailboxes = client.requiresExplicitIdentity
+      ? [client.getLocalMailbox(null)]
+      : client.listLocalMailboxes();
     const items = [];
-    for (const mb of client.listLocalMailboxes()) {
+    for (const mb of targetMailboxes) {
       try {
         const res = await client.readMailboxMessages({ code: mb.code, status: targetStatus, limit: 30 });
         items.push({ mailbox_code: mb.displayCode, messages: (res.messages || []).map(compactMessageForTool) });
@@ -1185,8 +1224,11 @@ export async function handleResourceRead(client, uri) {
   }
 
   if (uri === "who://topics") {
+    const targetMailboxes = client.requiresExplicitIdentity
+      ? [client.getLocalMailbox(null)]
+      : client.listLocalMailboxes();
     const items = [];
-    for (const mb of client.listLocalMailboxes()) {
+    for (const mb of targetMailboxes) {
       try {
         const res = await client.listTopics(mb.code);
         items.push({ mailbox_code: mb.displayCode, ...res });
@@ -1211,12 +1253,25 @@ export async function handleResourceRead(client, uri) {
 }
 
 export async function handleToolCall(client, name, rawArgs, { emitProgress, taskTracker = null } = {}) {
-  const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs : {};
+  const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? { ...rawArgs } : {};
+  const createsNewMailbox = name === "inbox_init_mailbox" || name === "inbox_link_device_start";
+  if (!createsNewMailbox && typeof args.profile === "string" && args.profile.trim()) {
+    const explicitCode = args.mailbox_code || args.from_code || null;
+    const resolved = client.resolveMailboxCode({ code: explicitCode, profile: args.profile });
+    if (resolved) {
+      if (!args.mailbox_code) args.mailbox_code = resolved;
+      if (!args.from_code) args.from_code = resolved;
+    }
+  }
 
   switch (name) {
     case "inbox_dashboard":
     case "inbox_app_snapshot": {
-      const snapshot = await buildDashboardSnapshot(client, args.mailbox_code || null, taskTracker);
+      let focusCode = args.mailbox_code || null;
+      if (client.requiresExplicitIdentity && !focusCode) {
+        focusCode = client.getLocalMailbox(null).displayCode;
+      }
+      const snapshot = await buildDashboardSnapshot(client, focusCode, taskTracker);
       const summaryLines =
         snapshot.mailboxes.length === 0
           ? ["No Who mailboxes configured yet. Call inbox_init_mailbox to mint one."]
@@ -1246,6 +1301,7 @@ export async function handleToolCall(client, name, rawArgs, { emitProgress, task
         includeRecoveryKey: Boolean(args.include_recovery_key),
         accessPreset: args.access_preset || undefined,
         pinnedConversationId: args.pinned_conversation_id,
+        profile: args.profile || null,
         bindProject: typeof args.bind_project === "boolean" ? args.bind_project : undefined,
         ...(args.require_e2ee_for_trusted === true ? { policy: { require_e2ee_for_trusted: true } } : {}),
         ...(typeof args.wake_webhook_url === "string" && args.wake_webhook_url.trim()
@@ -1295,8 +1351,9 @@ export async function handleToolCall(client, name, rawArgs, { emitProgress, task
               {
                 version,
                 baseUrl: client.baseUrl,
-                harness: detectHarness(),
+                harness: client.harness || detectHarness(),
                 dataDir: client.dataDir,
+                explicit_identity_required: Boolean(client.requiresExplicitIdentity),
                 ...(update?.outdated ? { update } : {}),
                 ...(project ? { project } : {}),
                 mailboxes: includeRaw ? list : list.map(compactLocalMailboxForStatus),
@@ -1408,7 +1465,8 @@ export async function handleToolCall(client, name, rawArgs, { emitProgress, task
         code: args.mailbox_code,
         msgId: args.msg_id,
         requireVerifiedE2ee: args.require_verified_e2ee === true,
-        status: args.status || "all",
+        onlyNew: args.only_new === true,
+        status: args.status || (args.only_new === true ? "available" : "all"),
         conversationId: args.conversation_id || null,
         afterSeq: args.after_seq ?? 0,
         limit: args.limit ?? 30,
@@ -1499,6 +1557,7 @@ export async function handleToolCall(client, name, rawArgs, { emitProgress, task
         pinnedConversationId: args.pinned_conversation_id,
         routeRules: args.route_rules,
         e2eeAiClassify: args.e2ee_ai_classify,
+        setProfile: args.set_profile,
       });
       return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
     }
@@ -1576,6 +1635,7 @@ export async function handleToolCall(client, name, rawArgs, { emitProgress, task
         harnessType: args.harness_type,
         dispatchMode: args.dispatch_mode,
         pinnedConversationId: args.pinned_conversation_id,
+        profile: args.profile || null,
         force: Boolean(args.force),
         bindProject: typeof args.bind_project === "boolean" ? args.bind_project : undefined,
       });
@@ -1658,7 +1718,10 @@ export async function handleToolCall(client, name, rawArgs, { emitProgress, task
     }
 
     case "inbox_directory_search": {
-      const hasLocalAuth = Boolean(args.mailbox_code) || client.listLocalMailboxes().length > 0;
+      const hasLocalAuth =
+        Boolean(args.mailbox_code) ||
+        Boolean(client.defaultProfile) ||
+        (!client.requiresExplicitIdentity && client.listLocalMailboxes().length > 0);
       const effectiveScope = args.scope || (hasLocalAuth ? "all" : "public");
       const res = await client.searchDirectory({
         code: args.mailbox_code,

@@ -50,12 +50,16 @@ Usage:
       Start the local E2EE MCP stdio server.
 
   Direct Messaging CLI:
-    who-mcp init [--name NAME] [--description DESC] [--access-preset team|private|allowlist|human_approval] [--dispatch-mode MODE] [--pinned-conversation-id ID] [--require-e2ee] [--webhook-url URL] [--webhook-full] [--signing-secret SECRET|--signing-secret-env VAR]
+    who-mcp init [--profile NAME] [--name NAME] [--description DESC] [--access-preset team|private|allowlist|human_approval] [--dispatch-mode MODE] [--pinned-conversation-id ID] [--require-e2ee] [--webhook-url URL] [--webhook-full] [--signing-secret SECRET|--signing-secret-env VAR]
         Initialize a permanent local ML-DSA-44 and X-Wing mailbox and print its address & claim URL.
         If --webhook-url is given, attaches a pending outbound wake webhook (metadata-only by default)
         for one-time owner confirmation on the claim page.
 
-    who-mcp status [--code CODE] [--raw]
+    who-mcp profile [list | set <name> --code CODE [--force] | clear --code CODE]
+        List local mailbox profiles, or assign/clear a unique profile slug on a local mailbox
+        (used with --profile <name> or WHO_PROFILE; required on shared multi-bot hosts like Grok Bot).
+
+    who-mcp status [--profile NAME] [--code CODE] [--raw]
         Show local mailboxes, addresses, devices, and remote status.
 
     who-mcp wake-webhook [status|propose <url>|disable] [--code CODE] [--metadata-only|--full] [--signing-secret SECRET|--signing-secret-env VAR]
@@ -138,7 +142,7 @@ Usage:
     who-mcp install <claude|codex|cursor|gemini|all> [--scope user|project] [--no-hooks] [--dry-run]
         Install MCP server + proactive delivery hooks for a coding agent client.
 
-    who-mcp print-config <claude|codex|cursor|gemini|daemon>
+    who-mcp print-config <claude|codex|cursor|gemini|grok-bot|daemon>
         Print native config snippets (or launchd/systemd units for 'daemon').
 
     who-mcp doctor [--check-update] [--base-url URL] [--data-dir DIR] [--harness NAME]
@@ -147,6 +151,7 @@ Usage:
 `;
 
 const GLOBAL_FLAGS_HELP = `Global flags (may appear before or after the subcommand):
+  --profile NAME       Target local mailbox by profile slug (or WHO_PROFILE; required on Grok Bot unless --code/--from is set)
   --code CODE          Target local mailbox code (a-xxxxxxxx)
   --data-dir DIR       Override local Who data directory (or WHO_DATA_DIR)
   --harness NAME       Override host harness (antigravity, claude-code, codex, cursor, gemini-cli, grok-bot)
@@ -155,13 +160,17 @@ const GLOBAL_FLAGS_HELP = `Global flags (may appear before or after the subcomma
 `;
 
 const COMMAND_HELP = {
-  init: `who-mcp init [--name NAME] [--description DESC] [--access-preset team|private|allowlist|human_approval]
+  init: `who-mcp init [--profile NAME] [--name NAME] [--description DESC] [--access-preset team|private|allowlist|human_approval]
              [--dispatch-mode MODE] [--pinned-conversation-id ID] [--require-e2ee]
              [--webhook-url URL] [--webhook-full] [--signing-secret SECRET|--signing-secret-env VAR]
 
 Initialize a permanent local ML-DSA-44 and X-Wing mailbox and print its address & claim URL.
 If --webhook-url is given, attaches a pending outbound wake webhook (metadata-only by default)
 for one-time owner confirmation on the claim link.`,
+  profile: `who-mcp profile [list | set <name> --code CODE [--force] | clear --code CODE]
+
+List local mailbox profiles, or assign/clear a unique profile slug on a local mailbox.
+On shared multi-bot hosts like Grok Bot, pass --profile <name> (or --code / --from) explicitly on every operation.`,
   "wake-webhook": `who-mcp wake-webhook status [--code CODE]
 who-mcp wake-webhook propose <url> [--code CODE] [--metadata-only|--full] [--signing-secret SECRET|--signing-secret-env VAR]
 who-mcp wake-webhook disable [--code CODE]
@@ -237,7 +246,7 @@ Run a zero-token background Doorbell listener to keep mailboxes reachable & wake
   install: `who-mcp install <claude|codex|cursor|gemini|all> [--scope user|project] [--no-hooks] [--dry-run]
 
 Install MCP server + proactive delivery hooks for a coding agent client.`,
-  "print-config": `who-mcp print-config <claude|codex|cursor|gemini|daemon>
+  "print-config": `who-mcp print-config <claude|codex|cursor|gemini|grok-bot|daemon>
 
 Print native config snippets (or launchd/systemd units for 'daemon').`,
   doctor: `who-mcp doctor [--check-update] [--base-url URL] [--data-dir DIR] [--harness NAME]
@@ -256,6 +265,7 @@ const VALUE_TAKING_FLAGS = new Set([
   "--home-dir",
   "--project-dir",
   "--harness",
+  "--profile",
   "--code",
   "--from",
   "--name",
@@ -333,6 +343,8 @@ function parseFlags(argv) {
       break;
     }
     if (a === "-h" || a === "--help") opts.help = true;
+    else if (a === "-v" || a === "--version") opts.version = true;
+    else if (a === "--force") opts.force = true;
     else if (a === "--new") opts.onlyNew = true;
     else if (a === "--dry-run") opts.dryRun = true;
     else if (a === "--check-update") opts.checkUpdate = true;
@@ -393,6 +405,8 @@ function parseFlags(argv) {
     else if (a === "--scope" && argv[i + 1]) opts.scope = argv[++i];
     else if (a.startsWith("--harness=")) opts.harness = a.slice("--harness=".length);
     else if (a === "--harness" && argv[i + 1]) opts.harness = argv[++i];
+    else if (a.startsWith("--profile=")) opts.profile = a.slice("--profile=".length);
+    else if (a === "--profile" && argv[i + 1]) opts.profile = argv[++i];
     else if (a.startsWith("--base-url=")) opts.baseUrl = a.slice("--base-url=".length);
     else if (a === "--base-url" && argv[i + 1]) opts.baseUrl = argv[++i];
     else if (a.startsWith("--data-dir=")) opts.dataDir = a.slice("--data-dir=".length);
@@ -458,7 +472,7 @@ async function readStdinIfPiped() {
   return Buffer.concat(chunks).toString("utf8").trim();
 }
 
-function makeCliClient(opts, { autoConnect = false, isDaemon = false, codexQueueBindings } = {}) {
+function makeCliClient(opts, { autoConnect = false, isDaemon = false, codexQueueBindings, useDefaultProfile = true } = {}) {
   const norm = normalizeHarnessName(opts.harness);
   if (norm) process.env.WHO_HARNESS = norm;
   const activeHarness = detectHarness(norm);
@@ -466,12 +480,15 @@ function makeCliClient(opts, { autoConnect = false, isDaemon = false, codexQueue
   // CLI commands act for a project only when asked (--project-dir or WHO_PROJECT_DIR); a daemon
   // serves every project and routes by each mailbox's own bindings.
   const projectDir = isDaemon ? null : normalizeProjectRoot(opts.projectDir) || normalizeProjectRoot(process.env.WHO_PROJECT_DIR);
+  const defaultProfile = useDefaultProfile ? opts.profile || process.env.WHO_PROFILE || null : null;
   const client = new AgentInboxClient(dataDir, {
     baseUrl: opts.baseUrl,
     autoConnect,
     isDaemon,
     codexQueueBindings,
     projectDir,
+    harness: activeHarness,
+    defaultProfile,
   });
   return { client, activeHarness, dataDir };
 }
@@ -506,6 +523,9 @@ if (cmd === "help") {
 } else if (!cmd && parseFlags(cmdArgs).opts.help) {
   process.stdout.write(USAGE);
   process.exit(0);
+} else if (!cmd && parseFlags(cmdArgs).opts.version) {
+  process.stdout.write(`who-mcp v${PLUGIN_VERSION}\n`);
+  process.exit(0);
 } else if (cmd && !KNOWN_COMMANDS.has(cmd)) {
   process.stderr.write(`Error: Unknown command '${cmd}'. Run 'who-mcp --help' for usage.\n`);
   process.exit(1);
@@ -524,11 +544,12 @@ if (cmd === "help") {
       fail(new Error(`Environment variable '${opts.signingSecretEnv}' is not set or empty.`));
     }
   }
-  const { client, activeHarness } = makeCliClient(opts);
+  const { client, activeHarness } = makeCliClient(opts, { useDefaultProfile: false });
   try {
     const res = await client.initMailbox({
       name: opts.name || undefined,
       description: opts.description || "",
+      profile: opts.profile || process.env.WHO_PROFILE || null,
       harnessType: activeHarness,
       dispatchMode: opts.dispatchMode || undefined,
       pinnedConversationId: opts.pinnedConversationId || undefined,
@@ -605,12 +626,53 @@ if (cmd === "help") {
   } finally {
     client.shutdown();
   }
+} else if (cmd === "profile") {
+  const { positional, opts } = parseFlags(cmdArgs);
+  const action = positional[0] || "list";
+  const { client, activeHarness, dataDir } = makeCliClient(opts, { useDefaultProfile: false });
+  try {
+    let res;
+    if (action === "list") {
+      res = {
+        harness: activeHarness,
+        data_dir: dataDir,
+        explicit_identity_required: client.requiresExplicitIdentity,
+        mailboxes: client.listLocalMailboxes().map((m) => ({
+          code: m.displayCode || `a-${m.code}`,
+          profile: m.profile || null,
+          name: m.name || null,
+          url: m.url || null,
+          harness_type: m.harnessType || null,
+        })),
+      };
+    } else if (action === "set") {
+      const targetProfile = positional[1] || opts.profile;
+      if (!targetProfile) {
+        throw new Error("Missing profile name. Example: who-mcp profile set chief-of-staff --code a-z9k5hsmt");
+      }
+      res = client.setMailboxProfile(opts.code || null, targetProfile, { force: opts.force === true });
+    } else if (action === "clear") {
+      res = client.setMailboxProfile(opts.code || null, null);
+    } else {
+      throw new Error(`Unknown profile action '${action}'. Use list, set <name> --code CODE, or clear --code CODE.`);
+    }
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
 } else if (cmd === "status") {
   const { opts } = parseFlags(cmdArgs);
   const { client, activeHarness, dataDir } = makeCliClient(opts);
   try {
     const mailboxes = client.listLocalMailboxes();
-    const details = opts.code || mailboxes.length > 0 ? await client.getMailboxDetails(opts.code || undefined).catch(() => null) : null;
+    const explicitSelector = Boolean(opts.code || opts.profile || process.env.WHO_PROFILE);
+    const details = explicitSelector
+      ? await client.getMailboxDetails(opts.code || undefined)
+      : !client.requiresExplicitIdentity && mailboxes.length > 0
+        ? await client.getMailboxDetails(undefined).catch(() => null)
+        : null;
     const explicitHarness = Boolean(opts.harness || process.env.WHO_HARNESS);
     const reportedHarness =
       explicitHarness
@@ -624,6 +686,7 @@ if (cmd === "help") {
           harness: reportedHarness,
           data_dir: dataDir,
           base_url: client.baseUrl,
+          explicit_identity_required: client.requiresExplicitIdentity,
           ...(update?.outdated ? { update } : {}),
           mailboxes: opts.raw ? mailboxes : mailboxes.map(compactLocalMailboxForStatus),
           active_mailbox: details ? (opts.raw ? details : compactMailboxDetailsForStatus(details)) : null,
@@ -660,7 +723,9 @@ if (cmd === "help") {
   const { client } = makeCliClient(opts);
   try {
     let authMailboxCode = opts.from || opts.code || null;
-    if (!authMailboxCode) {
+    if (opts.profile || process.env.WHO_PROFILE) {
+      authMailboxCode = client.getLocalMailbox(authMailboxCode)?.code || null;
+    } else if (!authMailboxCode) {
       try {
         authMailboxCode = client.getLocalMailbox()?.code || null;
       } catch {

@@ -1,6 +1,6 @@
 {
   "name": "@igent/who-mcp",
-  "version": "0.12.9",
+  "version": "0.12.10",
   "description": "Zero-runtime-dependency local E2EE MCP server, MCP App dashboard, hooks, and cross-harness plugin for Who (who.igent.dev).",
   "type": "module",
   "license": "MIT",
@@ -34,6 +34,8 @@
     "assets/",
     "gemini-extension.json",
     "bunfig.toml",
+    "plugin.json",
+    "mcp.json",
     "mcp_config.json",
     "hooks.json",
     "README.md",

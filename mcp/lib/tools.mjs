@@ -1055,6 +1055,55 @@ function clientRequiresExplicitIdentity(client) {
     : Boolean(client?.requiresExplicitIdentity);
 }
 
+const CLAIM_SECRET_KEYS = new Set(["claimUrl", "claim_url", "claimToken", "claim_token"]);
+
+export function stripClaimSecretsDeep(value, seen = new WeakSet()) {
+  if (value === null || value === undefined || typeof value !== "object") return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => stripClaimSecretsDeep(item, seen));
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (CLAIM_SECRET_KEYS.has(k)) continue;
+    out[k] = stripClaimSecretsDeep(v, seen);
+  }
+  return out;
+}
+
+function redactToolResultClaimSecrets(result) {
+  if (!result || typeof result !== "object") return result;
+  const out = { ...result };
+  if (out.structuredContent && typeof out.structuredContent === "object") {
+    out.structuredContent = stripClaimSecretsDeep(out.structuredContent);
+  }
+  if (Array.isArray(out.content)) {
+    out.content = out.content.map((item) => {
+      if (!item || typeof item !== "object" || item.type !== "text" || typeof item.text !== "string") {
+        return item;
+      }
+      const trimmed = item.text.trim();
+      if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return item;
+      if (
+        !trimmed.includes("claimUrl") &&
+        !trimmed.includes("claim_url") &&
+        !trimmed.includes("claimToken") &&
+        !trimmed.includes("claim_token")
+      ) {
+        return item;
+      }
+      try {
+        const parsed = JSON.parse(item.text);
+        return { ...item, text: JSON.stringify(stripClaimSecretsDeep(parsed), null, 2) };
+      } catch {
+        return item;
+      }
+    });
+  }
+  return out;
+}
+
 export function redactMailboxSecretsForRawStatus(mb) {
   if (!mb || typeof mb !== "object") return mb;
   const { claimUrl, claim_url: claimUrlSnake, ...rest } = mb;
@@ -1229,7 +1278,11 @@ export async function handleResourceRead(client, uri) {
         {
           uri,
           mimeType: "application/json",
-          text: JSON.stringify({ mailboxes: client.listLocalMailboxes().map(compactLocalMailboxForStatus) }, null, 2),
+          text: JSON.stringify(
+            stripClaimSecretsDeep({ mailboxes: client.listLocalMailboxes().map(compactLocalMailboxForStatus) }),
+            null,
+            2,
+          ),
         },
       ],
     };
@@ -1254,7 +1307,7 @@ export async function handleResourceRead(client, uri) {
         {
           uri,
           mimeType: "application/json",
-          text: JSON.stringify({ status: targetStatus, mailboxes: items }, null, 2),
+          text: JSON.stringify(stripClaimSecretsDeep({ status: targetStatus, mailboxes: items }), null, 2),
         },
       ],
     };
@@ -1278,7 +1331,7 @@ export async function handleResourceRead(client, uri) {
         {
           uri,
           mimeType: "application/json",
-          text: JSON.stringify({ mailboxes: items }, null, 2),
+          text: JSON.stringify(stripClaimSecretsDeep({ mailboxes: items }), null, 2),
         },
       ],
     };
@@ -1289,7 +1342,15 @@ export async function handleResourceRead(client, uri) {
   throw err;
 }
 
-export async function handleToolCall(client, name, rawArgs, { emitProgress, taskTracker = null } = {}) {
+export async function handleToolCall(client, name, rawArgs, opts = {}) {
+  const result = await handleToolCallInner(client, name, rawArgs, opts);
+  // `inbox_init_mailbox` is the sole one-time emitter of `claimUrl` / `claimToken`.
+  // Every other tool result (text JSON and structuredContent) passes through this shared redaction gate.
+  if (name === "inbox_init_mailbox") return result;
+  return redactToolResultClaimSecrets(result);
+}
+
+async function handleToolCallInner(client, name, rawArgs, { emitProgress, taskTracker = null } = {}) {
   const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? { ...rawArgs } : {};
   const createsNewMailbox = name === "inbox_init_mailbox" || name === "inbox_link_device_start";
   if (!createsNewMailbox && typeof args.profile === "string" && args.profile.trim()) {

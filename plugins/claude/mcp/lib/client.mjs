@@ -399,10 +399,14 @@ export class AgentInboxClient extends EventEmitter {
     this.defaultProfile = normalizeProfileName(options.defaultProfile ?? options.profile ?? null);
     this._explicitIdentityOverride =
       typeof options.requireExplicitIdentity === "boolean" ? options.requireExplicitIdentity : null;
+    const explicitEnv =
+      this._explicitIdentityOverride === null
+        ? parseExplicitIdentityEnv(process.env.WHO_REQUIRE_EXPLICIT_MAILBOX)
+        : false;
     this.requiresExplicitIdentity =
       this._explicitIdentityOverride !== null
         ? this._explicitIdentityOverride
-        : this.harness === "grok-bot" || parseExplicitIdentityEnv(process.env.WHO_REQUIRE_EXPLICIT_MAILBOX);
+        : this.harness === "grok-bot" || explicitEnv;
     this.vault = new LocalKeyVault(dataDir, options);
     this.statePath = path.join(dataDir, "mailboxes.json");
     this.affinityPath = path.join(dataDir, "affinity.json");
@@ -5710,7 +5714,14 @@ export class AgentInboxClient extends EventEmitter {
       this._clearMissingPinnedTarget({ code: updatedMb.code });
     }
     this.emit("resource_updated", "who://mailboxes");
-    return updatedMb;
+    if (!updatedMb || typeof updatedMb !== "object") return updatedMb;
+    const { claimUrl, claim_url: claimUrlSnake, cachedPolicy: _dropPolicy, ...safeMb } = updatedMb;
+    const claimed = Boolean(updatedMb.ownerHandle);
+    return {
+      ...safeMb,
+      claimed,
+      claim_pending: Boolean((claimUrl || claimUrlSnake) && !claimed),
+    };
   }
 
   // ── Real-Time WebSocket Management ─────────────────────────────────────────

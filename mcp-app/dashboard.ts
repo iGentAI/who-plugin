@@ -330,7 +330,7 @@ function framePeerMessageForModel(opts: {
 }
 
 const app = new App(
-  { name: "Who", version: "0.12.12" },
+  { name: "Who", version: "0.12.13" },
   { availableDisplayModes: ["inline", "fullscreen"] },
 );
 const sessionClaimUrls: Record<string, string> = {};

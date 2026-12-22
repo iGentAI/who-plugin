@@ -16,6 +16,18 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const PLUGIN = path.join(REPO_ROOT, "plugins", "claude");
 process.env.WHO_DISABLE_KEYCHAIN = "1";
+for (const k of Object.keys(process.env)) {
+  if (
+    k.startsWith("GROK_BOT_") ||
+    k.startsWith("CURSOR_") ||
+    k.startsWith("ANTIGRAVITY_") ||
+    k === "WHO_HARNESS" ||
+    k === "WHO_PROFILE" ||
+    k === "WHO_REQUIRE_EXPLICIT_MAILBOX"
+  ) {
+    delete process.env[k];
+  }
+}
 
 test("plugins/claude is in sync with the root (run `npm run sync:claude` after editing root files)", () => {
   const { missing, outdated, stale } = diffPlugin();

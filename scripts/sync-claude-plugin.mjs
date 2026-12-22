@@ -33,8 +33,8 @@ export const CLAUDE_ONLY = [
 export const COPIED_FILES = [
   "LICENSE",
   "bunfig.toml",
-  "assets/icon-1024.png",
-  "assets/icon-120.png",
+  "assets/icon.png",
+  "mcp/assets/icon-120.png",
   "bin/who-mcp.mjs",
   "hooks/inbox_hook.mjs",
   "hooks/inbox_hook.py",

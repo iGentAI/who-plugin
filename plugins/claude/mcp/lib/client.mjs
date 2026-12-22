@@ -385,9 +385,11 @@ export class AgentInboxClient extends EventEmitter {
     this.baseUrl = normalizeBaseUrl(options.baseUrl);
     this.harness = normalizeHarnessName(options.harness) || detectHarness();
     this.defaultProfile = normalizeProfileName(options.defaultProfile ?? options.profile ?? null);
+    this._explicitIdentityOverride =
+      typeof options.requireExplicitIdentity === "boolean" ? options.requireExplicitIdentity : null;
     this.requiresExplicitIdentity =
-      options.requireExplicitIdentity !== undefined
-        ? Boolean(options.requireExplicitIdentity)
+      this._explicitIdentityOverride !== null
+        ? this._explicitIdentityOverride
         : this.harness === "grok-bot" ||
           process.env.WHO_REQUIRE_EXPLICIT_MAILBOX === "1" ||
           String(process.env.WHO_REQUIRE_EXPLICIT_MAILBOX || "").toLowerCase() === "true";
@@ -1078,7 +1080,7 @@ export class AgentInboxClient extends EventEmitter {
   bindProject({ code = null, projectDir = null } = {}) {
     const ctx = this._projectFromArg(projectDir);
     const resolvedTarget =
-      code || this.requiresExplicitIdentity || this.defaultProfile ? this.getLocalMailbox(code) : null;
+      code || this.effectiveRequiresExplicitIdentity() || this.defaultProfile ? this.getLocalMailbox(code) : null;
     this._updateState((st) => {
       const bare = resolvedTarget ? resolvedTarget.code : this._resolveDefaultMailbox(st, ctx).code;
       if (!bare || !Object.hasOwn(st.mailboxes, bare)) {
@@ -1167,6 +1169,25 @@ export class AgentInboxClient extends EventEmitter {
     }));
   }
 
+  effectiveRequiresExplicitIdentity(st = null) {
+    if (this._explicitIdentityOverride !== null) {
+      return this._explicitIdentityOverride;
+    }
+    if (this.requiresExplicitIdentity) return true;
+    const state = st || this._loadState();
+    const mailboxes = Object.values(state?.mailboxes || {});
+    if (mailboxes.some((m) => m?.harnessType === "grok-bot" || Boolean(m?.profile))) {
+      return true;
+    }
+    if (!this.project && mailboxes.length > 1) {
+      const hasProjectOrSessionRouting = mailboxes.some(
+        (m) => isProjectBound(m) || Boolean(this._effectivePinnedConversation(m)),
+      );
+      if (!hasProjectOrSessionRouting) return true;
+    }
+    return false;
+  }
+
   _explicitMailboxRequiredError(st, contextLabel = null) {
     const options = this._configuredMailboxOptions(st);
     const listed = options.length
@@ -1175,10 +1196,25 @@ export class AgentInboxClient extends EventEmitter {
           .join(", ")
       : "none";
     const prefix = contextLabel ? `${contextLabel}: ` : "";
+    const hasGrokOrProfile = Object.values(st?.mailboxes || {}).some(
+      (m) => m?.harnessType === "grok-bot" || Boolean(m?.profile),
+    );
+    const scopeHint =
+      this.harness === "grok-bot"
+        ? `on ${this.harness} (all bots share one store — profiles prevent accidental mix-ups, not hostile isolation)`
+        : this.requiresExplicitIdentity
+          ? "because explicit mailbox selection is enabled (WHO_REQUIRE_EXPLICIT_MAILBOX=1; profiles prevent accidental mix-ups, not hostile isolation on a shared machine)"
+          : hasGrokOrProfile
+            ? "because this store contains grok-bot or named-profile mailboxes (profiles prevent accidental mix-ups, not hostile isolation on a shared machine)"
+            : "because multiple mailboxes exist in this store with no active session or project binding";
+    const singleHint =
+      this.harness === "grok-bot" || this.requiresExplicitIdentity || hasGrokOrProfile
+        ? " (even when only one mailbox exists)"
+        : "";
     const msg =
       options.length === 0
-        ? `${prefix}Explicit profile or mailbox_code is required on ${this.harness}. No local Who mailboxes exist in ${this.dataDir} yet — call inbox_init_mailbox(name=..., profile=...) (or 'who-mcp init --profile <name>') to create one for this bot.`
-        : `${prefix}Explicit profile or mailbox_code is required on ${this.harness} (even when only one mailbox exists, because bots share one store). Pass profile="..." or mailbox_code="a-..." (CLI: --profile <name> or --code / --from a-...). Configured mailboxes: ${listed}. Or call inbox_init_mailbox(name=..., profile=...) to create a separate mailbox for this bot.`;
+        ? `${prefix}Explicit profile or mailbox_code is required ${scopeHint}. No local Who mailboxes exist in ${this.dataDir} yet — call inbox_init_mailbox(name=..., profile=...) (or 'who-mcp init --profile <name>') to create one.`
+        : `${prefix}Explicit profile or mailbox_code is required ${scopeHint}${singleHint}. Pass profile="..." or mailbox_code="a-..." (CLI: --profile <name> or --code / --from a-...). Configured mailboxes: ${listed}. Or call inbox_init_mailbox(name=..., profile=...) to create a separate mailbox.`;
     const err = new Error(msg);
     err.code = "EXPLICIT_MAILBOX_REQUIRED";
     err.payload = {
@@ -1276,7 +1312,7 @@ export class AgentInboxClient extends EventEmitter {
 
   listLocalMailboxes() {
     const st = this._loadState();
-    const active = this.requiresExplicitIdentity ? null : this._resolveDefaultMailbox(st).code;
+    const active = this.effectiveRequiresExplicitIdentity(st) ? null : this._resolveDefaultMailbox(st).code;
     return Object.values(st.mailboxes).map((m) => {
       const sock = this.sockets.get(m.code);
       const pinnedConv = this._effectivePinnedConversation(m);
@@ -1333,7 +1369,7 @@ export class AgentInboxClient extends EventEmitter {
       }
       return byProfile;
     }
-    if (!explicitCode && this.requiresExplicitIdentity) {
+    if (!explicitCode && this.effectiveRequiresExplicitIdentity(st)) {
       throw this._explicitMailboxRequiredError(st);
     }
     const resolved = explicitCode
@@ -3803,7 +3839,7 @@ export class AgentInboxClient extends EventEmitter {
       const mb = this.getLocalMailbox(code);
       return this._signedFetch({ ...mb, baseUrl: trustedBase }, "GET", relPath);
     }
-    if (this.requiresExplicitIdentity) {
+    if (this.effectiveRequiresExplicitIdentity()) {
       if (scope && String(scope) !== "public") {
         throw this._explicitMailboxRequiredError(this._loadState(), `directory search (scope=${scope})`);
       }
@@ -4175,7 +4211,7 @@ export class AgentInboxClient extends EventEmitter {
     if (code && String(code).trim()) {
       return this.getLocalMailbox(code);
     }
-    if (this.defaultProfile || this.requiresExplicitIdentity) {
+    if (this.defaultProfile || this.effectiveRequiresExplicitIdentity()) {
       return this.getLocalMailbox(null);
     }
     const found = this._findLocalMessageById(msgId, null);
@@ -4263,7 +4299,7 @@ export class AgentInboxClient extends EventEmitter {
           if (rec?.message?.id !== msgId) continue;
           const bareCode = String(rec.mailboxCode || "").replace(/^a-/, "");
           if (preferredCode && bareCode !== preferredCode.replace(/^a-/, "")) {
-            if (!fallback && !this.requiresExplicitIdentity) {
+            if (!fallback && !this.effectiveRequiresExplicitIdentity()) {
               fallback = { mailboxCode: bareCode, message: rec.message };
             }
             continue;
@@ -4279,7 +4315,8 @@ export class AgentInboxClient extends EventEmitter {
 
   async _resolveReceivedMessage(msgId, preferredCode = null) {
     const effectivePreferred =
-      preferredCode || (this.defaultProfile || this.requiresExplicitIdentity ? this.getLocalMailbox(null).code : null);
+      preferredCode ||
+      (this.defaultProfile || this.effectiveRequiresExplicitIdentity() ? this.getLocalMailbox(null).code : null);
     const localHit = this._findLocalMessageById(msgId, effectivePreferred);
     if (localHit) return localHit;
 
@@ -4331,7 +4368,7 @@ export class AgentInboxClient extends EventEmitter {
       resolvedTo = null;
     }
     let resolvedFromCode = fromCode || null;
-    if (this.requiresExplicitIdentity || this.defaultProfile) {
+    if (this.effectiveRequiresExplicitIdentity() || this.defaultProfile) {
       resolvedFromCode = this.getLocalMailbox(resolvedFromCode).displayCode;
     }
     let resolvedConvId = conversationId || null;
@@ -5528,7 +5565,7 @@ export class AgentInboxClient extends EventEmitter {
     };
 
     const list = this.listLocalMailboxes();
-    if (mailboxCode || this.defaultProfile || (!this.requiresExplicitIdentity && list.length > 0)) {
+    if (mailboxCode || this.defaultProfile || (!this.effectiveRequiresExplicitIdentity() && list.length > 0)) {
       try {
         const mb = this.getLocalMailbox(mailboxCode);
         const mbOrigin = mb.baseUrl ? new URL(mb.baseUrl).origin : new URL(this.baseUrl).origin;

@@ -13,8 +13,11 @@ import { normalizeProjectRoot, projectBucketId, projectKeyFor } from "../mcp/lib
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 process.env.WHO_DISABLE_KEYCHAIN = "1";
-for (const k of ["CLAUDE_PROJECT_DIR", "WHO_PROJECT_DIR", "WHO_DATA_DIR", "CLAUDE_PLUGIN_DATA", "WHO_HARNESS", "WHO_CLAUDE_CHANNEL"]) {
+for (const k of ["CLAUDE_PROJECT_DIR", "WHO_PROJECT_DIR", "WHO_DATA_DIR", "CLAUDE_PLUGIN_DATA", "WHO_HARNESS", "WHO_PROFILE", "WHO_REQUIRE_EXPLICIT_MAILBOX", "WHO_CLAUDE_CHANNEL"]) {
   delete process.env[k];
+}
+for (const k of Object.keys(process.env)) {
+  if (k.startsWith("GROK_BOT_") || k.startsWith("CURSOR_") || k.startsWith("ANTIGRAVITY_")) delete process.env[k];
 }
 
 function world() {

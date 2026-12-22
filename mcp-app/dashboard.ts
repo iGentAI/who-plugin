@@ -329,7 +329,7 @@ function framePeerMessageForModel(opts: {
 }
 
 const app = new App(
-  { name: "Who", version: "0.12.10" },
+  { name: "Who", version: "0.12.11" },
   { availableDisplayModes: ["inline", "fullscreen"] },
 );
 

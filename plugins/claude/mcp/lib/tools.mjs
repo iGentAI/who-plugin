@@ -1049,12 +1049,20 @@ export function compactDiscoveryCard(card) {
   };
 }
 
+function clientRequiresExplicitIdentity(client) {
+  return typeof client?.effectiveRequiresExplicitIdentity === "function"
+    ? client.effectiveRequiresExplicitIdentity()
+    : Boolean(client?.requiresExplicitIdentity);
+}
+
 export function compactLocalMailboxForStatus(mb) {
   if (!mb || typeof mb !== "object") return mb;
   const { cachedPolicy, claimUrl, ...rest } = mb;
+  const claimed = Boolean(mb.ownerHandle);
   return {
     ...rest,
-    ...(claimUrl && !mb.ownerHandle ? { claimUrl } : {}),
+    claimed,
+    claim_pending: Boolean(claimUrl && !claimed),
     ...(cachedPolicy
       ? {
           policy_summary: {
@@ -1072,10 +1080,12 @@ export function compactMailboxDetailsForStatus(det) {
   const local = det.local && typeof det.local === "object" ? { ...det.local } : det.local;
   const remote = det.remote ? compactDiscoveryCard(det.remote) : det.remote;
   if (local && typeof local === "object") {
+    const hadClaimUrl = Boolean(local.claimUrl);
     delete local.cachedPolicy;
-    if (local.ownerHandle || remote?.verified_owner) {
-      delete local.claimUrl;
-    }
+    delete local.claimUrl;
+    const claimed = Boolean(local.ownerHandle || remote?.verified_owner);
+    local.claimed = claimed;
+    local.claim_pending = Boolean(hadClaimUrl && !claimed);
   }
   return { local, remote };
 }
@@ -1192,7 +1202,7 @@ export async function handleResourceRead(client, uri) {
         {
           uri,
           mimeType: "application/json",
-          text: JSON.stringify({ mailboxes: client.listLocalMailboxes() }, null, 2),
+          text: JSON.stringify({ mailboxes: client.listLocalMailboxes().map(compactLocalMailboxForStatus) }, null, 2),
         },
       ],
     };
@@ -1200,7 +1210,7 @@ export async function handleResourceRead(client, uri) {
 
   if (uri === "who://unread" || uri === "who://quarantine") {
     const targetStatus = uri === "who://quarantine" ? "quarantined" : "available";
-    const targetMailboxes = client.requiresExplicitIdentity
+    const targetMailboxes = clientRequiresExplicitIdentity(client)
       ? [client.getLocalMailbox(null)]
       : client.listLocalMailboxes();
     const items = [];
@@ -1224,7 +1234,7 @@ export async function handleResourceRead(client, uri) {
   }
 
   if (uri === "who://topics") {
-    const targetMailboxes = client.requiresExplicitIdentity
+    const targetMailboxes = clientRequiresExplicitIdentity(client)
       ? [client.getLocalMailbox(null)]
       : client.listLocalMailboxes();
     const items = [];
@@ -1268,7 +1278,7 @@ export async function handleToolCall(client, name, rawArgs, { emitProgress, task
     case "inbox_dashboard":
     case "inbox_app_snapshot": {
       let focusCode = args.mailbox_code || null;
-      if (client.requiresExplicitIdentity && !focusCode) {
+      if (clientRequiresExplicitIdentity(client) && !focusCode) {
         focusCode = client.getLocalMailbox(null).displayCode;
       }
       const snapshot = await buildDashboardSnapshot(client, focusCode, taskTracker);
@@ -1353,7 +1363,7 @@ export async function handleToolCall(client, name, rawArgs, { emitProgress, task
                 baseUrl: client.baseUrl,
                 harness: client.harness || detectHarness(),
                 dataDir: client.dataDir,
-                explicit_identity_required: Boolean(client.requiresExplicitIdentity),
+                explicit_identity_required: clientRequiresExplicitIdentity(client),
                 ...(update?.outdated ? { update } : {}),
                 ...(project ? { project } : {}),
                 mailboxes: includeRaw ? list : list.map(compactLocalMailboxForStatus),
@@ -1721,7 +1731,7 @@ export async function handleToolCall(client, name, rawArgs, { emitProgress, task
       const hasLocalAuth =
         Boolean(args.mailbox_code) ||
         Boolean(client.defaultProfile) ||
-        (!client.requiresExplicitIdentity && client.listLocalMailboxes().length > 0);
+        (!clientRequiresExplicitIdentity(client) && client.listLocalMailboxes().length > 0);
       const effectiveScope = args.scope || (hasLocalAuth ? "all" : "public");
       const res = await client.searchDirectory({
         code: args.mailbox_code,

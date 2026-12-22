@@ -31,10 +31,15 @@ for (const k of [
   "WHO_DATA_DIR",
   "CLAUDE_PLUGIN_DATA",
   "WHO_HARNESS",
+  "WHO_PROFILE",
+  "WHO_REQUIRE_EXPLICIT_MAILBOX",
   "CLAUDE_PID",
   "CLAUDE_CODE_SESSION_ID",
 ]) {
   delete process.env[k];
+}
+for (const k of Object.keys(process.env)) {
+  if (k.startsWith("GROK_BOT_") || k.startsWith("CURSOR_") || k.startsWith("ANTIGRAVITY_")) delete process.env[k];
 }
 
 function makeWorld() {

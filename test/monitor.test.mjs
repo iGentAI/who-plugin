@@ -14,8 +14,11 @@ import { currentSessionId, recordSessionLink } from "../mcp/lib/wake.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 process.env.WHO_DISABLE_KEYCHAIN = "1";
-for (const k of ["CLAUDE_PROJECT_DIR", "WHO_PROJECT_DIR", "WHO_DATA_DIR", "CLAUDE_PLUGIN_DATA", "WHO_HARNESS", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID"]) {
+for (const k of ["CLAUDE_PROJECT_DIR", "WHO_PROJECT_DIR", "WHO_DATA_DIR", "CLAUDE_PLUGIN_DATA", "WHO_HARNESS", "WHO_PROFILE", "WHO_REQUIRE_EXPLICIT_MAILBOX", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID"]) {
   delete process.env[k];
+}
+for (const k of Object.keys(process.env)) {
+  if (k.startsWith("GROK_BOT_") || k.startsWith("CURSOR_") || k.startsWith("ANTIGRAVITY_")) delete process.env[k];
 }
 
 function world() {

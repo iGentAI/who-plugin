@@ -1,7 +1,7 @@
 import fs from "node:fs";
 
 const assets = {
-  icon: new URL("../../assets/icon-120.png", import.meta.url),
+  icon: new URL("../assets/icon-120.png", import.meta.url),
   dashboard: new URL("../ui/dashboard.html", import.meta.url),
 };
 

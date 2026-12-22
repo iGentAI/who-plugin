@@ -35,7 +35,7 @@ import {
 } from "../mcp/lib/crypto.mjs";
 import { McpEventBroker, McpTaskTracker } from "../mcp/lib/extensions.mjs";
 import { buildClientConfigSnippets, installForClient, runDoctor } from "../mcp/lib/installer.mjs";
-import { DASHBOARD_APP_URI, TOOL_DEFINITIONS, handleToolCall } from "../mcp/lib/tools.mjs";
+import { DASHBOARD_APP_URI, TOOL_DEFINITIONS, handleResourceRead, handleToolCall } from "../mcp/lib/tools.mjs";
 import {
   PLUGIN_VERSION,
   checkLatestPluginVersion,
@@ -1538,9 +1538,47 @@ test("Multi-client manifests (Claude Code, Codex, Cursor, Gemini CLI, Antigravit
   assert.equal(claudeMarket.plugins[0].source, "./plugins/claude");
   assert.equal(claudeMcp.mcpServers.who.env.WHO_HARNESS, "claude-code");
   assert.deepEqual(Object.keys(claudeHooks.hooks), ["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd"]);
-  for (const rel of [".claude-plugin/plugin.json", ".mcp.json", "hooks/claude-hooks.json", "plugin.json", "hooks/gemini-hooks.json"]) {
+  for (const rel of [".claude-plugin/plugin.json", ".mcp.json", "hooks/claude-hooks.json", "hooks/gemini-hooks.json"]) {
     assert.equal(fs.existsSync(path.join(REPO_ROOT, rel)), false, `${rel} moved out of the repository root`);
   }
+
+  // Portable Agent Plugins 1.1.0 root manifest + mcp.json + assets/icon.png (reused from assets/icon-1024.png)
+  const portablePlugin = readJson("plugin.json");
+  const portableMcp = readJson("mcp.json");
+  const portableAllowed = new Set([
+    "$schema",
+    "name",
+    "displayName",
+    "version",
+    "description",
+    "author",
+    "homepage",
+    "repository",
+    "license",
+    "privacyPolicyUrl",
+    "termsOfServiceUrl",
+    "keywords",
+    "extensions",
+  ]);
+  assert.equal(portablePlugin.$schema, "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json");
+  assert.equal(portablePlugin.name, "who");
+  assert.equal(portablePlugin.version, version);
+  for (const k of Object.keys(portablePlugin)) {
+    assert.ok(portableAllowed.has(k), `Agent Plugins 1.1.0 schema rejects root plugin.json field '${k}'`);
+  }
+  assert.equal(portableMcp.$schema, "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json");
+  assert.deepEqual(Object.keys(portableMcp).sort(), ["$schema", "mcpServers"]);
+  assert.equal(portableMcp.mcpServers.who.type, "stdio");
+  assert.equal(portableMcp.mcpServers.who.command, "node");
+  assert.deepEqual(portableMcp.mcpServers.who.args, ["./mcp/server.mjs"]);
+  assert.equal(portableMcp.mcpServers.who.env.WHO_HARNESS, undefined, "Root mcp.json must not hardcode WHO_HARNESS");
+  assert.equal(portableMcp.mcpServers.who.env.PLUGIN_ROOT, undefined);
+  assert.equal(portableMcp.mcpServers.who.env.PLUGIN_DATA, undefined);
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, "assets", "icon.png")), "Agent Plugins 1.1.0 requires assets/icon.png");
+  assert.ok(
+    fs.readFileSync(path.join(REPO_ROOT, "assets", "icon.png")).equals(fs.readFileSync(path.join(REPO_ROOT, "assets", "icon-1024.png"))),
+    "assets/icon.png must reuse existing assets/icon-1024.png bytes",
+  );
 
   // Root hooks/hooks.json is the Gemini CLI extension's (Claude Code no longer loads the root)
   const geminiHooks = readJson("hooks/hooks.json");
@@ -1630,13 +1668,16 @@ test("Multi-client manifests (Claude Code, Codex, Cursor, Gemini CLI, Antigravit
     }
   }
 
-  // Cursor plugin (no ${CLAUDE_PLUGIN_ROOT} leak, separate .cursor/rules/ so Antigravity doesn't double-load)
+  // Cursor / Grok Build plugin (no ${CLAUDE_PLUGIN_ROOT} leak, no hardcoded cursor harness so Grok Bot auto-detects cleanly)
   const cursorPlugin = readJson(".cursor-plugin/plugin.json");
   const cursorHooks = readJson("hooks/cursor-hooks.json");
   assert.equal(cursorPlugin.version, version);
   assert.equal(cursorPlugin.rules, "./.cursor/rules/");
   assert.ok(fs.existsSync(path.join(REPO_ROOT, ".cursor/rules/who.mdc")));
   assert.ok(!JSON.stringify(cursorPlugin).includes("CLAUDE_PLUGIN_ROOT"));
+  assert.ok(!cursorPlugin.mcpServers.who.args.some((a) => String(a).includes("--harness=cursor")));
+  assert.equal(cursorPlugin.mcpServers.who.env.WHO_HARNESS, undefined);
+  assert.equal(cursorPlugin.mcpServers.who.env.CURSOR_PLUGIN_ROOT, "${CURSOR_PLUGIN_ROOT}");
   assert.equal(cursorHooks.version, 1);
   assert.ok(cursorHooks.hooks.sessionStart && cursorHooks.hooks.stop);
 
@@ -5423,6 +5464,335 @@ test("CLI --help/-h exits cleanly without mutating state on any subcommand, and 
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(helpDir, { recursive: true, force: true });
+    fs.rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test("Grok Bot strict explicit-profile / mailbox enforcement across CLI, MCP tools, dashboard, and resources", async () => {
+  const runDir = makeTmpDir("who-grok-strict-");
+  const cliScript = path.join(REPO_ROOT, "bin", "who-mcp.mjs");
+  const runCli = (args, extraEnv = {}) =>
+    new Promise((resolve, reject) => {
+      const env = { ...process.env, WHO_DISABLE_KEYCHAIN: "1", ...extraEnv };
+      delete env.WHO_PROFILE;
+      delete env.WHO_HARNESS;
+      delete env.ANTIGRAVITY_LS_ADDRESS;
+      delete env.ANTIGRAVITY_CSRF_TOKEN;
+      delete env.ANTIGRAVITY_AGENT_ID;
+      delete env.ANTIGRAVITY_CONVERSATION_ID;
+      if (Object.hasOwn(extraEnv, "WHO_PROFILE")) env.WHO_PROFILE = extraEnv.WHO_PROFILE;
+      if (Object.hasOwn(extraEnv, "WHO_HARNESS")) env.WHO_HARNESS = extraEnv.WHO_HARNESS;
+      const child = spawn(process.execPath, [cliScript, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => {
+        stdout += d.toString("utf8");
+      });
+      child.stderr.on("data", (d) => {
+        stderr += d.toString("utf8");
+      });
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
+
+  let seqCounter = 0;
+  const bot1Uuid = crypto.randomUUID();
+  const bot1Code = codeFromUuid(bot1Uuid);
+  const bot2Uuid = crypto.randomUUID();
+  const bot2Code = codeFromUuid(bot2Uuid);
+  const createdMailboxes = new Map(); // code -> { uuid, name, messages }
+  const authHeadersSeen = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      let body = null;
+      try {
+        body = raw ? JSON.parse(raw) : null;
+      } catch {
+        body = raw;
+      }
+      authHeadersSeen.push({ method: req.method, url: req.url, signed: Boolean(req.headers["x-inbox-signature"]) });
+      const urlObj = new URL(req.url, "http://127.0.0.1");
+
+      if (req.method === "POST" && urlObj.pathname === "/v1/mailboxes/reserve") {
+        seqCounter += 1;
+        const uuid = seqCounter === 1 ? bot1Uuid : bot2Uuid;
+        const code = seqCounter === 1 ? bot1Code : bot2Code;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            mailbox_id: uuid,
+            code,
+            display_code: `a-${code}`,
+            reservation_token: `res_${code}`,
+            expires_at: Math.floor(Date.now() / 1000) + 600,
+          }),
+        );
+        return;
+      }
+      if (req.method === "POST" && urlObj.pathname === "/v1/mailboxes") {
+        const uuid = body.reservation_token === `res_${bot2Code}` ? bot2Uuid : bot1Uuid;
+        const code = codeFromUuid(uuid);
+        createdMailboxes.set(code, {
+          uuid,
+          name: body.name || "Grok Bot",
+          messages: [
+            {
+              id: `m-${code}-1`,
+              seq: 1,
+              kind: "request",
+              status: "available",
+              content_mode: "plaintext",
+              from_code: "a-peer9999",
+              subject: `Hello ${code}`,
+              body_text: `Secret body for ${code}`,
+              conversation_id: `conv-${code}`,
+            },
+          ],
+        });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            url: `http://127.0.0.1/${code}`,
+            claim_url: `http://127.0.0.1/claim/tok_${code}`,
+            claim_token: `tok_${code}`,
+            mailbox: {
+              id: uuid,
+              code,
+              display_code: `a-${code}`,
+              name: body.name || "Grok Bot",
+              description: body.description || "",
+              owner_handle: null,
+              policy: { contact_mode: "team_only" },
+            },
+          }),
+        );
+        return;
+      }
+      const msgListMatch = urlObj.pathname.match(/^\/v1\/a\/([^/]+)\/messages$/);
+      if (req.method === "GET" && msgListMatch) {
+        const bare = msgListMatch[1].replace(/^a-/, "");
+        const mb = createdMailboxes.get(bare);
+        const afterSeq = Number(urlObj.searchParams.get("after_seq") || "0");
+        const msgs = (mb?.messages || []).filter((m) => m.seq > afterSeq);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ mailbox_code: `a-${bare}`, last_seq: mb?.messages?.length || 0, messages: msgs }));
+        return;
+      }
+      const singleMsgMatch = urlObj.pathname.match(/^\/v1\/a\/([^/]+)\/messages\/([^/]+)$/);
+      if (req.method === "GET" && singleMsgMatch) {
+        const bare = singleMsgMatch[1].replace(/^a-/, "");
+        const msgId = singleMsgMatch[2];
+        const msg = (createdMailboxes.get(bare)?.messages || []).find((m) => m.id === msgId);
+        if (!msg) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "not_found" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ mailbox_code: `a-${bare}`, message: msg }));
+        return;
+      }
+      const ackMatch = urlObj.pathname.match(/^\/v1\/a\/([^/]+)\/messages\/([^/]+)\/ack$/);
+      if (req.method === "POST" && ackMatch) {
+        const bare = ackMatch[1].replace(/^a-/, "");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ settled: true, mailbox_code: `a-${bare}`, message: { id: ackMatch[2], status: body?.status || "acked" } }));
+        return;
+      }
+      const cardMatch = urlObj.pathname.match(/^\/v1\/a\/([^/]+)$/);
+      if (req.method === "GET" && cardMatch) {
+        const bare = cardMatch[1].replace(/^a-/, "");
+        const mb = createdMailboxes.get(bare);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            protocol_version: 2,
+            mailbox_id: mb?.uuid || bot1Uuid,
+            code: `a-${bare}`,
+            short_code: bare,
+            url: `http://127.0.0.1/${bare}`,
+            name: mb?.name || "Peer",
+            contact_mode: "team_only",
+            e2ee_supported: false,
+            devices: [],
+            policy: { contact_mode: "team_only" },
+          }),
+        );
+        return;
+      }
+      if (req.method === "GET" && urlObj.pathname === "/v1/directory") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ scope: urlObj.searchParams.get("scope") || "public", entries: [] }));
+        return;
+      }
+      if (req.method === "GET" && /^\/v1\/a\/[^/]+\/(topics|pairings|wallet)$/.test(urlObj.pathname)) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ published: [], subscriptions: [], pairings: [], wallet: { balance_micros: 0 } }));
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "not_found", path: urlObj.pathname }));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const grokEnv = { GROK_BOT_CLAIM_PRINCIPAL: "bot-principal-test" };
+
+  try {
+    // 1. `--version` & `print-config grok-bot` work cleanly
+    const verRun = await runCli(["--version"]);
+    assert.equal(verRun.status, 0);
+    assert.equal(verRun.stdout.trim(), `who-mcp v${PLUGIN_VERSION}`);
+
+    const cfgRun = await runCli(["print-config", "grok-bot"]);
+    assert.equal(cfgRun.status, 0, cfgRun.stderr);
+    const cfgOut = JSON.parse(cfgRun.stdout);
+    assert.equal(cfgOut.client, "grok-bot");
+    assert.equal(cfgOut.mcpJson.$schema, "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json");
+
+    // 2. Init FIRST mailbox with --profile chief-of-staff on Grok Bot
+    const init1 = await runCli(
+      ["--data-dir", runDir, "--base-url", baseUrl, "init", "--profile", "chief-of-staff", "--name", "Chief of Staff"],
+      grokEnv,
+    );
+    assert.equal(init1.status, 0, init1.stderr);
+    const mb1 = JSON.parse(init1.stdout).mailbox;
+    assert.equal(mb1.code, bot1Code);
+    assert.equal(mb1.profile, "chief-of-staff");
+    assert.equal(mb1.harnessType, "grok-bot");
+
+    // 3. Even with ONLY ONE mailbox configured, CLI commands on Grok Bot MUST fail without --profile or --code/--from!
+    for (const badArgs of [
+      ["--data-dir", runDir, "--base-url", baseUrl, "read", "--new"],
+      ["--data-dir", runDir, "--base-url", baseUrl, "ack", `m-${bot1Code}-1`],
+      ["--data-dir", runDir, "--base-url", baseUrl, "reply", `m-${bot1Code}-1`, "--message", "hi"],
+      ["--data-dir", runDir, "--base-url", baseUrl, "wake-webhook", "status"],
+    ]) {
+      const r = await runCli(badArgs, grokEnv);
+      assert.equal(r.status, 1, `Expected EXPLICIT_MAILBOX_REQUIRED for ${badArgs.join(" ")}`);
+      assert.match(r.stderr, /\[EXPLICIT_MAILBOX_REQUIRED\]/);
+      assert.match(r.stderr, new RegExp(`a-${bot1Code} \\(profile: chief-of-staff\\)`));
+    }
+
+    // 4. `status` and `profile list` succeed (metadata only, active_mailbox: null, explicit_identity_required: true)
+    const statusBare = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "status"], grokEnv);
+    assert.equal(statusBare.status, 0, statusBare.stderr);
+    const statusBareJson = JSON.parse(statusBare.stdout);
+    assert.equal(statusBareJson.harness, "grok-bot");
+    assert.equal(statusBareJson.explicit_identity_required, true);
+    assert.equal(statusBareJson.active_mailbox, null);
+    assert.equal(statusBareJson.mailboxes[0].profile, "chief-of-staff");
+
+    const profList = await runCli(["--data-dir", runDir, "profile", "list"], grokEnv);
+    assert.equal(profList.status, 0, profList.stderr);
+    assert.equal(JSON.parse(profList.stdout).mailboxes[0].profile, "chief-of-staff");
+
+    // 5. Explicit `--profile chief-of-staff` (and `WHO_PROFILE`) succeeds cleanly
+    const readWithProfile = await runCli(
+      ["--data-dir", runDir, "--base-url", baseUrl, "--profile", "chief-of-staff", "read", "--new"],
+      grokEnv,
+    );
+    assert.equal(readWithProfile.status, 0, readWithProfile.stderr);
+    assert.deepEqual(JSON.parse(readWithProfile.stdout).messages.map((m) => m.id), [`m-${bot1Code}-1`]);
+
+    // 6. Duplicate profile rejected before touching server; second bot with unique profile succeeds
+    const dupInit = await runCli(
+      ["--data-dir", runDir, "--base-url", baseUrl, "init", "--profile", "chief-of-staff", "--name", "Impostor"],
+      grokEnv,
+    );
+    assert.equal(dupInit.status, 1);
+    assert.match(dupInit.stderr, /\[PROFILE_ALREADY_IN_USE\]/);
+
+    const init2 = await runCli(
+      ["--data-dir", runDir, "--base-url", baseUrl, "init", "--profile", "research-bot", "--name", "Research Bot"],
+      grokEnv,
+    );
+    assert.equal(init2.status, 0, init2.stderr);
+    assert.equal(JSON.parse(init2.stdout).mailbox.profile, "research-bot");
+
+    // 7. MCP tool calls & MCP resources on Grok Bot enforce the exact same strict rule
+    const grokClient = new AgentInboxClient(runDir, {
+      baseUrl,
+      autoConnect: false,
+      useKeychain: false,
+      harness: "grok-bot",
+    });
+    try {
+      for (const [toolName, toolArgs] of [
+        ["inbox_read", {}],
+        ["inbox_dashboard", {}],
+        ["inbox_ack", { msg_id: `m-${bot1Code}-1` }],
+        ["inbox_reply", { reply_to: `m-${bot1Code}-1`, message: "unauthorized" }],
+        ["inbox_set_routing", { dispatch_mode: "manual_triage" }],
+        ["inbox_directory_search", { scope: "team" }],
+      ]) {
+        await assert.rejects(
+          () => handleToolCall(grokClient, toolName, toolArgs),
+          (err) => err?.code === "EXPLICIT_MAILBOX_REQUIRED" && Array.isArray(err?.payload?.mailboxes) && err.payload.mailboxes.length === 2,
+          `MCP tool ${toolName} without profile/mailbox_code must fail with EXPLICIT_MAILBOX_REQUIRED`,
+        );
+      }
+      for (const uri of ["who://unread", "who://quarantine", "who://topics"]) {
+        await assert.rejects(
+          () => handleResourceRead(grokClient, uri),
+          (err) => err?.code === "EXPLICIT_MAILBOX_REQUIRED",
+          `Resource ${uri} must require explicit identity on Grok Bot`,
+        );
+      }
+
+      // Unauthenticated public discovery & public directory search still work without borrowing Bot 1's keys!
+      authHeadersSeen.length = 0;
+      await handleToolCall(grokClient, "inbox_discover", { address: `a-${bot1Code}` });
+      await handleToolCall(grokClient, "inbox_directory_search", { query: "test" });
+      assert.ok(
+        authHeadersSeen.every((h) => h.signed === false),
+        `Public discover/directory on Grok Bot without profile must NOT sign with another bot's keys: ${JSON.stringify(authHeadersSeen)}`,
+      );
+
+      // Explicit profile works cleanly across MCP read, dashboard, set_profile rename, and mismatch rejection!
+      const mcpRead2 = await handleToolCall(grokClient, "inbox_read", { profile: "research-bot", only_new: true });
+      const parsedRead2 = JSON.parse(mcpRead2.content[0].text);
+      assert.equal(parsedRead2.mailbox_code, `a-${bot2Code}`);
+      assert.deepEqual(parsedRead2.messages.map((m) => m.id), [`m-${bot2Code}-1`]);
+
+      const mcpDash2 = await handleToolCall(grokClient, "inbox_dashboard", { profile: "research-bot" });
+      assert.equal(mcpDash2.structuredContent.mailboxes.length, 1);
+      assert.equal(mcpDash2.structuredContent.mailboxes[0].code, `a-${bot2Code}`);
+      assert.equal(mcpDash2.structuredContent.mailboxes[0].profile, "research-bot");
+
+      await assert.rejects(
+        () => handleToolCall(grokClient, "inbox_read", { profile: "research-bot", mailbox_code: `a-${bot1Code}` }),
+        (err) => err?.code === "PROFILE_MAILBOX_MISMATCH",
+      );
+
+      await handleToolCall(grokClient, "inbox_set_routing", { profile: "research-bot", set_profile: "analyst" });
+      const renamedRead = await handleToolCall(grokClient, "inbox_read", { profile: "analyst" });
+      assert.equal(JSON.parse(renamedRead.content[0].text).mailbox_code, `a-${bot2Code}`);
+
+      // Non-Grok-Bot harness keeps implicit single/default-mailbox behavior intact
+      const normalClient = new AgentInboxClient(runDir, {
+        baseUrl,
+        autoConnect: false,
+        useKeychain: false,
+        harness: "cursor",
+      });
+      try {
+        const normalRead = await handleToolCall(normalClient, "inbox_read", {});
+        assert.equal(JSON.parse(normalRead.content[0].text).mailbox_code, `a-${bot1Code}`);
+      } finally {
+        normalClient.shutdown();
+      }
+    } finally {
+      grokClient.shutdown();
+    }
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
     fs.rmSync(runDir, { recursive: true, force: true });
   }
 });

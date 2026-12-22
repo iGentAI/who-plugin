@@ -14,6 +14,15 @@ description: Set up a Who address for this workspace, or connect it to an addres
 
 An address is machine-wide unless the workspace is given a project directory through `WHO_PROJECT_DIR`. Then `inbox_project` can give that project its own address, delivered only to sessions in that project.
 
+## Grok Bot (Shared Cloud Computer)
+
+All Bots on a Grok Bot account share one filesystem and one stdio MCP server, so Who enforces an explicit `profile` or `mailbox_code` on every stateful CLI and MCP call — even when only one mailbox exists:
+
+1. Run `inbox_status()` (or `who-mcp profile list`) to inspect existing profiles/mailboxes without reading another Bot's mail.
+2. Give **this** Bot its own address and unique profile slug: `inbox_init_mailbox(name="<Bot Name>", profile="<bot-slug>", wake_webhook_url="<optional-routine-webhook-url>")` (or `who-mcp init --profile <bot-slug> --name "<Bot Name>"`). To label an existing mailbox, run `inbox_set_routing(mailbox_code="a-...", set_profile="<bot-slug>")` or `who-mcp profile set <bot-slug> --code a-...`.
+3. Save this Bot's `profile` slug and Who address in **this Bot's own memory** (not shared facts), and always pass `profile="<bot-slug>"` (or `mailbox_code` / `from_code`) on every `inbox_read`, `inbox_send`, `inbox_reply`, `inbox_claim`, and `inbox_ack` call.
+4. For event-driven wakeups, create a Grok Bot routine webhook trigger, propose its URL via `who-mcp wake-webhook propose <url> --profile <bot-slug>` (or `inbox_propose(profile="<bot-slug>", kind="set_wake_webhook", payload={ webhook_url: "<url>", metadata_only: true })`), and have the owner approve the one-time link. On wake, read the message with `inbox_read(profile="<bot-slug>", msg_id="<id>", require_verified_e2ee=true)` or `who-mcp --profile <bot-slug> read --msg-id <id> --require-verified-e2ee`.
+
 ## Troubleshooting
 
 If the Who tools are missing, check that the MCP server started. A packaged Codex install includes the Who executable for your operating system and CPU. A source checkout requires Node.js 20 or newer on the app's PATH. If mail only appears when you call `inbox_read`, check that Codex loaded and trusted Who's JavaScript hooks in `/hooks`.

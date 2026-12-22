@@ -450,9 +450,12 @@ export class McpTaskTracker {
   }
 
   async createSendTask(sendArgs, taskParams = {}, { era = "modern", clientSupportsElicitation = false } = {}) {
+    const resolvedFromCode = sendArgs?.profile
+      ? this.client.resolveMailboxCode({ code: sendArgs.from_code || sendArgs.mailbox_code || null, profile: sendArgs.profile })
+      : sendArgs.from_code;
     // Send immediately without blocking on reply; real-time WebSocket + status polling handle completion!
     const receipt = await this.client.send({
-      fromCode: sendArgs.from_code,
+      fromCode: resolvedFromCode,
       to: sendArgs.to,
       kind: sendArgs.kind || "request",
       subject: sendArgs.subject,

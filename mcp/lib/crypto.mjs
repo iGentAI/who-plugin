@@ -293,6 +293,26 @@ function cleanPathCandidate(raw) {
   return trimmed;
 }
 
+export function normalizeProfileName(raw, { required = false } = {}) {
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    if (required) {
+      const err = new Error("Profile name is required (lowercase letters, digits, '-', '_', '.'; 1-64 chars).");
+      err.code = "BAD_PROFILE_NAME";
+      throw err;
+    }
+    return null;
+  }
+  const s = String(raw).trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(s)) {
+    const err = new Error(
+      `Invalid profile name '${String(raw).slice(0, 64)}'. Use 1-64 lowercase letters, digits, '-', '_', or '.', starting with a letter or digit.`,
+    );
+    err.code = "BAD_PROFILE_NAME";
+    throw err;
+  }
+  return s;
+}
+
 export function normalizeHarnessName(raw) {
   const s = String(raw || "")
     .trim()
@@ -360,7 +380,9 @@ export function detectHarness(explicitHarness) {
   if (
     cleanPathCandidate(process.env.CURSOR_PLUGIN_ROOT) ||
     cleanPathCandidate(process.env.CURSOR_PROJECT_DIR) ||
-    process.env.CURSOR_VERSION
+    process.env.CURSOR_VERSION ||
+    process.env.CURSOR_AGENT ||
+    process.env.CURSOR_CONVERSATION_ID
   ) {
     return "cursor";
   }

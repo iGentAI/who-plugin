@@ -17,7 +17,7 @@
     "pub-sub"
   ],
   "skills": "./skills/",
-  "mcpServers": "./.codex-plugin/mcp.json",
+  "mcpServers": "./.mcp.json",
   "hooks": "./hooks/codex-hooks.json",
   "extensions": {
     "com.openai": {

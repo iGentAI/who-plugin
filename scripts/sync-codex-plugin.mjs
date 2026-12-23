@@ -12,7 +12,7 @@ const json = (value) => JSON.stringify(value, null, 2) + "\n";
 export function codexFiles() {
   const manifest = JSON.parse(read(".codex-plugin/plugin.json"));
   const config = JSON.parse(read(manifest.mcpServers));
-  manifest.mcpServers = "./.codex-plugin/mcp.json";
+  manifest.mcpServers = "./.mcp.json";
   for (const key of ["composerIcon", "logo"]) {
     manifest.interface[key] = manifest.interface[key].replace(/^\.\/mcp\//, "./");
   }
@@ -20,7 +20,7 @@ export function codexFiles() {
 
   return {
     ".codex-plugin/plugin.json": json(manifest),
-    ".codex-plugin/mcp.json": json(config),
+    ".mcp.json": json(config),
     "hooks/codex-hooks.json": read("hooks/codex-hooks.json"),
     "hooks/inbox_hook.mjs": read("hooks/inbox_hook.mjs").replace("../mcp/lib/hook.mjs", "../lib/hook.mjs"),
     "skills/who/SKILL.md": read("skills/who/SKILL.md"),

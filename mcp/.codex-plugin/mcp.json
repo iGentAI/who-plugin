@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "who": {
+      "type": "stdio",
+      "command": "node",
+      "cwd": ".",
+      "args": [
+        "./server.mjs",
+        "--harness=codex"
+      ],
+      "env": {
+        "WHO_BASE_URL": "https://who.igent.dev",
+        "WHO_HARNESS": "codex"
+      },
+      "env_vars": [
+        "WHO_DATA_DIR",
+        "WHO_CAUSED_BY"
+      ]
+    }
+  }
+}

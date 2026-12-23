@@ -242,7 +242,10 @@ try {
         throw new Error("The public executable exceeds the 100 MiB per-file submission limit.");
       }
     } else {
-      copy(".agents/plugins/marketplace.json");
+      // The source marketplace installs mcp/. The standalone bundle is its own plugin root.
+      const marketplace = read(".agents/plugins/marketplace.json");
+      marketplace.plugins.find((plugin) => plugin.name === srcManifest.name).source.path = "./";
+      writeJson(".agents/plugins/marketplace.json", marketplace);
       copy("skills");
       iface.longDescription = iface.longDescription.replace(
         "Source checkout installs require Node.js 20 or newer.",

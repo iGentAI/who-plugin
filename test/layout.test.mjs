@@ -9,6 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { AgentInboxClient } from "../mcp/lib/client.mjs";
 import { runDoctor } from "../mcp/lib/installer.mjs";
+import { codexFiles } from "../scripts/sync-codex-plugin.mjs";
 // walk() skips what .gitignore keeps out of commits (__pycache__, .pyc, .DS_Store, node_modules).
 import { CLAUDE_ONLY, copiedPaths, diffPlugin, walk } from "../scripts/sync-claude-plugin.mjs";
 
@@ -101,6 +102,84 @@ test("the copied server, hook, and doctor run from plugins/claude", async () => 
     assert.equal(runDoctor({ pluginRoot: REPO_ROOT }).layout, "repository");
   } finally {
     proc.kill();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("Codex marketplace installs a standalone Node server with session-scoped hooks", async () => {
+  const marketplace = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, ".agents/plugins/marketplace.json"), "utf8"));
+  const source = path.join(REPO_ROOT, marketplace.plugins.find((p) => p.name === "who").source.path);
+  // A portable plugin.json takes precedence over the Codex compatibility manifest.
+  assert.equal(fs.existsSync(path.join(source, "plugin.json")), false);
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "who codex "));
+  const root = path.join(base, "installed");
+  const dataDir = path.join(base, "data");
+  let client;
+  try {
+    fs.cpSync(source, root, { recursive: true });
+    const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+    for (const [file, expected] of Object.entries(codexFiles())) {
+      assert.equal(read(file).replaceAll("\r\n", "\n"), expected.replaceAll("\r\n", "\n"), file + " needs npm run sync:codex");
+    }
+    const manifest = JSON.parse(read(".codex-plugin/plugin.json"));
+    const server = JSON.parse(read(manifest.mcpServers)).mcpServers.who;
+    assert.equal(server.command, "node");
+    for (const rel of [manifest.interface.logo, manifest.interface.composerIcon, manifest.extensions["com.openai"].onboardingSkill]) {
+      assert.ok(fs.statSync(path.join(root, rel)).isFile(), rel);
+    }
+    const env = { ...server.env, WHO_DATA_DIR: dataDir, WHO_DISABLE_KEYCHAIN: "1", PATH: process.env.PATH };
+    if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+    const requests = [
+      { id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "codex", version: "1" } } },
+      { method: "notifications/initialized" },
+      { id: 2, method: "tools/call", params: { name: "inbox_status", arguments: {} } },
+    ];
+    const run = spawnSync(process.execPath, server.args, {
+      cwd: path.join(root, server.cwd), env, encoding: "utf8", timeout: 15_000,
+      input: requests.map((r) => JSON.stringify({ jsonrpc: "2.0", ...r }) + "\n").join(""),
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const reply = run.stdout.trim().split("\n").map((s) => JSON.parse(s)).find((r) => r.id === 2);
+    assert.equal(JSON.parse(reply.result.content[0].text).harness, "codex");
+
+    const hooks = JSON.parse(read(manifest.hooks)).hooks;
+    const invoke = (event, session_id) => {
+      const { command, commandWindows } = hooks[event][0].hooks[0];
+      const [, entry] = command.match(/^node "\$\{PLUGIN_ROOT\}\/([^"]+)" --harness=codex$/);
+      assert.equal(commandWindows, `node (Join-Path $env:PLUGIN_ROOT '${entry}') --harness=codex`);
+      const res = spawnSync(process.execPath, [path.join(root, entry), "--harness=codex"], {
+        cwd: base, env, encoding: "utf8", timeout: 10_000,
+        input: JSON.stringify({ hook_event_name: event, session_id }),
+      });
+      assert.equal(res.status, 0, res.stderr);
+      return JSON.parse(res.stdout);
+    };
+    client = new AgentInboxClient(dataDir, { harness: "codex", autoConnect: false, useKeychain: false });
+    const mailbox = (code, pin) => ({
+      code, displayCode: "a-" + code, harnessType: "codex", dispatchMode: "pinned_session", pinnedConversationId: pin,
+    });
+    const a = mailbox("codex111", "session-1");
+    const b = mailbox("codex222", "session-2");
+    client._saveState({ defaultCode: a.code, mailboxes: { [a.code]: a, [b.code]: b }, peerPins: {} });
+    // The most recently active session must not capture the other session's mail.
+    invoke("SessionStart", "session-2");
+    for (const mb of [a, b]) {
+      const msg = { id: "m-" + mb.code, seq: 1, kind: "notice", status: "available", body_text: "For " + mb.code };
+      const target = await client._resolveTargetLocalConversation(mb, msg);
+      assert.equal(target, mb.pinnedConversationId);
+      client._recordLocalInbox(target, mb, msg);
+    }
+    const stop = invoke("Stop", "session-2");
+    assert.equal(stop.decision, "block");
+    assert.doesNotMatch(stop.reason, /codex111|codex222/);
+    for (const [mine, other] of [[b, a], [a, b]]) {
+      const { additionalContext } = invoke("UserPromptSubmit", mine.pinnedConversationId).hookSpecificOutput;
+      assert.ok(additionalContext.includes("For " + mine.code));
+      assert.ok(!additionalContext.includes(other.code));
+      assert.deepEqual(invoke("Stop", mine.pinnedConversationId), {});
+    }
+  } finally {
+    client?.shutdown();
     fs.rmSync(base, { recursive: true, force: true });
   }
 });

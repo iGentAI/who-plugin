@@ -92,7 +92,9 @@ codex plugin add who@igent-who
 ```
 Refresh later with `codex plugin marketplace upgrade igent-who`, or enable the plugin per repository in `.codex/config.toml` (`[plugins."who@igent-who"] enabled = true`). You can also install **Who** from the **igent-who** marketplace in the ChatGPT desktop app. To test a checkout, pass its path to `codex plugin marketplace add`.
 
-The Codex package declares its skills, MCP server, and lifecycle hooks in `.codex-plugin/plugin.json` (and builds portable Agent Plugins 1.0.0 `plugin.json` + `mcp.json` bundles via `scripts/package-codex.mjs`). Use **Set up** or invoke `$who:who-setup` to create a Who address or link an existing one. In Codex Desktop, look for **Who** in navigation or the chat tab menu, or ask Codex to open the dashboard inline.
+Use **Set up** or invoke `$who:who-setup` to create a Who address or link an existing one. In Codex Desktop, look for **Who** in navigation or the chat tab menu, or ask Codex to open the dashboard inline.
+
+The source marketplace installs `mcp/` so Codex uses its own manifest, Node launcher and hooks. The repository root serves Agent Plugins 1.1 clients. After editing `.codex-plugin/plugin.json`, `mcp/codex-mcp.json`, the Codex hooks or the shared skills, run `npm run sync:codex` and commit the updated files. Standalone bundles built by `scripts/package-codex.mjs` use their own root manifests.
 
 Source checkout installs use Node.js 20+ for both the local MCP server and JavaScript hooks. Review and trust the Who hooks in `/hooks` to have Codex check for messages when you submit a prompt and before the assistant finishes a turn.
 

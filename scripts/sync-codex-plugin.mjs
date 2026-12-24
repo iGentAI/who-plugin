@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildCodexHooks } from "../mcp/lib/installer.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
@@ -21,8 +22,7 @@ export function codexFiles() {
   return {
     ".codex-plugin/plugin.json": json(manifest),
     ".mcp.json": json(config),
-    "hooks/codex-hooks.json": read("hooks/codex-hooks.json"),
-    "hooks/inbox_hook.mjs": read("hooks/inbox_hook.mjs").replace("../mcp/lib/hook.mjs", "../lib/hook.mjs"),
+    "hooks/codex-hooks.json": json({ hooks: buildCodexHooks() }),
     "skills/who/SKILL.md": read("skills/who/SKILL.md"),
     "skills/who-setup/SKILL.md": read("skills/who-setup/SKILL.md"),
     LICENSE: read("LICENSE"),
@@ -30,7 +30,9 @@ export function codexFiles() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  for (const [relative, content] of Object.entries(codexFiles())) {
+  const files = codexFiles();
+  fs.writeFileSync(path.join(root, "hooks/codex-hooks.json"), files["hooks/codex-hooks.json"]);
+  for (const [relative, content] of Object.entries(files)) {
     const dest = path.join(root, "mcp", relative);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, content);

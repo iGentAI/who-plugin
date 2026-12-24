@@ -11,7 +11,7 @@ import { AgentInboxClient } from "../mcp/lib/client.mjs";
 import { McpTaskTracker } from "../mcp/lib/extensions.mjs";
 import { handleToolCall } from "../mcp/lib/tools.mjs";
 import { codexTool } from "../mcp/lib/codex-tools.mjs";
-import { runDoctor } from "../mcp/lib/installer.mjs";
+import { installForClient, runDoctor } from "../mcp/lib/installer.mjs";
 import { codexFiles } from "../scripts/sync-codex-plugin.mjs";
 import { checkThreads } from "../scripts/check-codex-threads.mjs";
 import { checkCatalog } from "../scripts/check-who-events.mjs";
@@ -202,6 +202,40 @@ test("Codex marketplace review rejects unscoped or content-bearing cloud webhook
   assert.throws(check);
 });
 
+test("Codex marketplace and checkout installer agree after migrating legacy Who commands", () => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "who-codex-hooks-"));
+  try {
+    const file = path.join(homeDir, ".codex", "hooks.json");
+    fs.mkdirSync(path.dirname(file));
+    const legacy = {
+      type: "command", timeout: 10,
+      command: "node '/old checkout/hooks/inbox_hook.mjs' '--harness=codex' '--data-dir=/tmp/who data'",
+    };
+    const windows = { type: "command", commandWindows: "node 'C:\\old\\hooks\\inbox_hook.mjs' '--harness=codex'" };
+    const unrelated = { type: "command", command: "node '/other/hooks/inbox_hook.mjs'" };
+    const otherServer = { type: "mcp_tool", server: "other", tool: "inbox_codex_hook", input: {} };
+    const old = { hooks: {
+      SessionStart: [{ hooks: [legacy] }, { matcher: "resume", hooks: [windows, unrelated] }],
+      UserPromptSubmit: [{ hooks: [unrelated, legacy, otherServer] }],
+      Stop: [{ hooks: [windows] }],
+      SessionEnd: [{ hooks: [unrelated] }],
+    } };
+    fs.writeFileSync(file, JSON.stringify(old));
+    installForClient("codex", { homeDir, installHooks: false });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), old);
+    const expected = JSON.parse(codexFiles()["hooks/codex-hooks.json"]);
+    expected.hooks.SessionStart = [{ matcher: "resume", hooks: [unrelated] }];
+    expected.hooks.SessionEnd = old.hooks.SessionEnd;
+    expected.hooks.UserPromptSubmit.unshift({ hooks: [unrelated, otherServer] });
+    for (let i = 0; i < 2; i++) {
+      installForClient("codex", { homeDir });
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), expected);
+    }
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
 test("Codex marketplace installs a standalone Node server with session-scoped hooks", async () => {
   const marketplace = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, ".agents/plugins/marketplace.json"), "utf8"));
   const source = path.join(REPO_ROOT, marketplace.plugins.find((p) => p.name === "who").source.path);
@@ -220,10 +254,11 @@ test("Codex marketplace installs a standalone Node server with session-scoped ho
     const manifest = JSON.parse(read(".codex-plugin/plugin.json"));
     const server = JSON.parse(read(manifest.mcpServers)).mcpServers.who;
     assert.equal(server.command, "node");
+    assert.ok(server.env_vars.includes("WHO_DATA_DIR"));
     for (const rel of [manifest.interface.logo, manifest.interface.composerIcon, manifest.extensions["com.openai"].onboardingSkill]) {
       assert.ok(fs.statSync(path.join(root, rel)).isFile(), rel);
     }
-    const env = { ...server.env, WHO_DATA_DIR: dataDir, WHO_DISABLE_KEYCHAIN: "1", PATH: process.env.PATH };
+    const env = { ...server.env, HOME: base, USERPROFILE: base, WHO_DATA_DIR: dataDir, WHO_DISABLE_KEYCHAIN: "1", PATH: process.env.PATH };
     if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
     const requests = [
       { id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "codex", version: "1" } } },
@@ -237,39 +272,9 @@ test("Codex marketplace installs a standalone Node server with session-scoped ho
     assert.equal(run.status, 0, run.stderr);
     const reply = run.stdout.trim().split("\n").map((s) => JSON.parse(s)).find((r) => r.id === 2);
     assert.equal(JSON.parse(reply.result.content[0].text).harness, "codex");
-    await checkThreads(process.execPath, server.args, path.join(root, server.cwd));
+    assert.equal(fs.existsSync(path.join(root, "hooks/inbox_hook.mjs")), false);
+    await checkThreads(process.execPath, server.args, path.join(root, server.cwd), JSON.parse(read(manifest.hooks)).hooks);
 
-    const hooks = JSON.parse(read(manifest.hooks)).hooks;
-    const invoke = (event, session_id) => {
-      const hook = hooks[event][0].hooks[0];
-      if (event !== "SessionStart") {
-        assert.equal(hook.type, "mcp_tool");
-        assert.equal(hook.server, "who");
-        assert.equal(hook.tool, "inbox_codex_hook");
-        assert.deepEqual(hook.input, {
-          event, session_id: "${session_id}", ...(event === "Stop" ? { stop_hook_active: "${stop_hook_active}" } : {}),
-        });
-        const params = { _meta: { threadId: session_id }, name: hook.tool, arguments: { event, session_id, stop_hook_active: false } };
-        const res = spawnSync(process.execPath, server.args, {
-          cwd: path.join(root, server.cwd), env, encoding: "utf8", timeout: 10000,
-          input: [...requests.slice(0, 2), { id: 3, method: "tools/call", params }]
-            .map((r) => JSON.stringify({ jsonrpc: "2.0", ...r }) + "\n").join(""),
-        });
-        assert.equal(res.status, 0, res.stderr);
-        const reply = res.stdout.trim().split("\n").map((line) => JSON.parse(line)).find((r) => r.id === 3);
-        assert.deepEqual(JSON.parse(reply.result.content[0].text), reply.result.structuredContent);
-        return reply.result.structuredContent;
-      }
-      const { command, commandWindows } = hook;
-      const [, entry] = command.match(/^node "\$\{PLUGIN_ROOT\}\/([^"]+)" --harness=codex$/);
-      assert.equal(commandWindows, `node (Join-Path $env:PLUGIN_ROOT '${entry}') --harness=codex`);
-      const res = spawnSync(process.execPath, [path.join(root, entry), "--harness=codex"], {
-        cwd: base, env, encoding: "utf8", timeout: 10_000,
-        input: JSON.stringify({ hook_event_name: event, session_id }),
-      });
-      assert.equal(res.status, 0, res.stderr);
-      return JSON.parse(res.stdout);
-    };
     client = new AgentInboxClient(dataDir, { harness: "codex", autoConnect: false, useKeychain: false });
     const mailbox = (code, pin) => ({
       code, displayCode: "a-" + code, harnessType: "codex", dispatchMode: "pinned_session", pinnedConversationId: pin,
@@ -277,8 +282,7 @@ test("Codex marketplace installs a standalone Node server with session-scoped ho
     const a = mailbox("codex111", "01912345-0000-7000-8000-000000000001");
     const b = mailbox("codex222", "01912345-0000-7000-8000-000000000002");
     client._saveState({ defaultCode: a.code, mailboxes: { [a.code]: a, [b.code]: b }, peerPins: {} });
-    // The most recently active session must not capture the other session's mail.
-    invoke("SessionStart", b.pinnedConversationId);
+    // A fresh chat has no SessionStart marker. Resolve its pin from request metadata.
     await Promise.all([a, b].map((mb) => client.runWithCallerConversation(mb.pinnedConversationId, async () => {
       await Promise.resolve();
       assert.deepEqual(client._resolveInitialSessionPin(), {
@@ -301,15 +305,6 @@ test("Codex marketplace installs a standalone Node server with session-scoped ho
       assert.equal(client._resolveMailboxForMessage(null, "m-codex222").code, a.code);
       assert.equal(client._findLocalMessageById("m-codex222", a.displayCode), null);
     });
-    const stop = invoke("Stop", b.pinnedConversationId);
-    assert.equal(stop.decision, "block");
-    assert.doesNotMatch(stop.reason, /codex111|codex222/);
-    for (const [mine, other] of [[b, a], [a, b]]) {
-      const { additionalContext } = invoke("UserPromptSubmit", mine.pinnedConversationId).hookSpecificOutput;
-      assert.ok(additionalContext.includes("For " + mine.code));
-      assert.ok(!additionalContext.includes(other.code));
-      assert.deepEqual(invoke("Stop", mine.pinnedConversationId), {});
-    }
   } finally {
     client?.shutdown();
     fs.rmSync(base, { recursive: true, force: true });

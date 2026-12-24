@@ -176,24 +176,14 @@ try {
       assert.ok(tools.some((t) => t.name === name), "Review case uses unavailable tool " + name);
     }
   }
-  await checkThreads(executable, who.args, temporary);
+  const hooks = hasHooks ? JSON.parse(fs.readFileSync(path.join(root, openai.hooks), "utf8")).hooks : null;
+  await checkThreads(executable, who.args, temporary, hooks, { useDefaultStore: true });
   for (const t of tools) {
     assert.equal(typeof t.annotations?.readOnlyHint, "boolean", `${t.name} missing readOnlyHint`);
     assert.equal(typeof t.annotations?.destructiveHint, "boolean", `${t.name} missing destructiveHint`);
     assert.equal(typeof t.annotations?.openWorldHint, "boolean", `${t.name} missing openWorldHint`);
   }
 
-  if (hasHooks) {
-    const hook = spawnSync(executable, ["hook", "--harness=codex"], {
-      cwd: temporary,
-      env,
-      encoding: "utf8",
-      timeout: 10_000,
-      input: JSON.stringify({ hook_event_name: "Stop", session_id: "package-smoke", stop_hook_active: false }),
-    });
-    assert.equal(hook.status, 0, hook.error?.message || hook.stderr);
-    assert.deepEqual(JSON.parse(hook.stdout), {});
-  }
   console.log(`Packaged Who MCP and dashboard passed with an empty PATH (${hasHooks ? "manual hooks passed" : "hook-free Go package"}).`);
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });

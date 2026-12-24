@@ -1,17 +1,5 @@
 {
   "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/hooks/inbox_hook.mjs\" --harness=codex",
-            "commandWindows": "node (Join-Path $env:PLUGIN_ROOT 'hooks/inbox_hook.mjs') --harness=codex",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
     "UserPromptSubmit": [
       {
         "hooks": [

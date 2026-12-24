@@ -1646,7 +1646,8 @@ test("Multi-client manifests (Claude Code, Codex, Cursor, Gemini CLI, Antigravit
   assert.equal(codexMcp.mcpServers.who.cwd, ".");
   assert.ok(codexMcp.mcpServers.who.env_vars.includes("WHO_DATA_DIR"));
   assert.equal(codexMcp.mcpServers.who.env.WHO_HARNESS, "codex");
-  assert.ok(codexHooks.hooks.SessionStart && codexHooks.hooks.UserPromptSubmit && codexHooks.hooks.Stop);
+  assert.deepEqual(Object.keys(codexHooks.hooks).sort(), ["Stop", "UserPromptSubmit"]);
+  assert.deepEqual(buildClientConfigSnippets("codex").hooksJson, codexHooks);
 
   // Every local MCP tool must explicitly declare readOnlyHint, destructiveHint, and openWorldHint (OpenAI review requirement)
   for (const tool of TOOL_DEFINITIONS) {
@@ -1949,8 +1950,7 @@ test("CLI installer safely merges Claude, Codex, Cursor, and Gemini configs idem
     assert.match(codexToml, /\[mcp_servers\.other\]/);
     assert.equal((codexToml.match(/\[mcp_servers\.who\]/g) || []).length, 1, "Idempotent TOML block");
     const codexHooks = JSON.parse(fs.readFileSync(path.join(fakeHome, ".codex", "hooks.json"), "utf8"));
-    assert.equal(codexHooks.hooks.SessionStart.length, 1);
-    assert.match(codexHooks.hooks.SessionStart[0].hooks[0].commandWindows, /^node '.*inbox_hook\.mjs'/);
+    assert.deepEqual(codexHooks, buildClientConfigSnippets("codex").hooksJson);
     assert.ok(fs.existsSync(path.join(fakeHome, ".agents", "skills", "who", "SKILL.md")));
 
     const previousCodexHome = process.env.CODEX_HOME;
@@ -1963,6 +1963,9 @@ test("CLI installer safely merges Claude, Codex, Cursor, and Gemini configs idem
         path.join(isolatedCodexHome, "hooks.json"),
         path.join(isolatedCodexHome, "skills", "who", "SKILL.md"),
       ]);
+      const custom = path.join(isolatedCodexHome, "hooks.json");
+      assert.deepEqual(JSON.parse(fs.readFileSync(custom, "utf8")), codexHooks);
+      assert.match(fs.readFileSync(installed.files[0], "utf8"), /who test data/);
     } finally {
       if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
       else process.env.CODEX_HOME = previousCodexHome;

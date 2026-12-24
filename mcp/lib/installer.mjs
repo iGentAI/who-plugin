@@ -104,17 +104,36 @@ function buildHookCommand(pluginRoot, harness, dataDir) {
   return parts.join(" ");
 }
 
-function buildCodexHooks(pluginRoot, dataDir) {
-  const args = [path.join(pluginRoot, "hooks", "inbox_hook.mjs"), "--harness=codex"];
-  if (dataDir) args.push(`--data-dir=${dataDir}`);
-  const command = ["node", ...args.map((arg) => "'" + arg.replaceAll("'", "'\"'\"'") + "'")].join(" ");
-  const commandWindows = ["node", ...args.map((arg) => "'" + arg.replaceAll("'", "''") + "'")].join(" ");
-  return Object.fromEntries(
-    ["SessionStart", "UserPromptSubmit", "Stop"].map((event) => [
-      event,
-      [{ hooks: [{ type: "command", command, commandWindows, timeout: 10 }] }],
-    ]),
-  );
+// The marketplace, manual package and checkout installer use the same MCP
+// connection. The first prompt initializes the session and collects queued mail.
+export function buildCodexHooks() {
+  return Object.fromEntries(["UserPromptSubmit", "Stop"].map((event) => {
+    const input = { event, session_id: "${session_id}" };
+    if (event === "Stop") input.stop_hook_active = "${stop_hook_active}";
+    return [event, [{ hooks: [{ type: "mcp_tool", server: "who", tool: "inbox_codex_hook", input, timeout: 10 }] }]];
+  }));
+}
+
+function mergeCodexHooks(hooks) {
+  const current = buildCodexHooks();
+  const isWho = (hook) => {
+    if (hook?.type === "mcp_tool") return hook.server === "who" && hook.tool === "inbox_codex_hook";
+    // Match the old installer's launcher, including installs in a moved checkout.
+    return hook?.type === "command" && [hook.command, hook.commandWindows].some((cmd) =>
+      typeof cmd === "string" && /^node ['"].*[\\/]hooks[\\/]inbox_hook\.mjs['"] ['"]--harness=codex['"](?: ['"]--data-dir=.*['"])?$/.test(cmd));
+  };
+  for (const event of ["SessionStart", ...Object.keys(current)]) {
+    const groups = hooks[event] ?? [];
+    if (!Array.isArray(groups)) throw new Error(`Expected an array of Codex hooks for ${event}`);
+    const kept = groups.flatMap((group) => {
+      if (!Array.isArray(group?.hooks) || !group.hooks.some(isWho)) return [group];
+      const remaining = group.hooks.filter((hook) => !isWho(hook));
+      return remaining.length ? [{ ...group, hooks: remaining }] : [];
+    });
+    kept.push(...(current[event] || []));
+    if (kept.length) hooks[event] = kept;
+    else delete hooks[event];
+  }
 }
 
 function buildStdioServerSpec(pluginRoot, harness, baseUrl, dataDir, { includeType = false } = {}) {
@@ -295,7 +314,7 @@ export function buildClientConfigSnippets(clientName, opts = {}) {
         "codex plugin add who@igent-who",
       ],
       configToml: renderCodexTomlBlock(pluginRoot, baseUrl, dataDir),
-      hooksJson: { hooks: buildCodexHooks(pluginRoot, dataDir) },
+      hooksJson: { hooks: buildCodexHooks() },
     };
   }
 
@@ -455,10 +474,11 @@ export function installForClient(clientName, opts = {}) {
     if (installHooks) {
       const hooksPath = path.join(codexDir, "hooks.json");
       const hooksDoc = readJsonObject(hooksPath);
-      if (!hooksDoc.hooks || typeof hooksDoc.hooks !== "object") hooksDoc.hooks = {};
-      for (const [event, [entry]] of Object.entries(buildCodexHooks(pluginRoot, dataDir))) {
-        upsertNestedHookEvent(hooksDoc.hooks, event, entry);
+      hooksDoc.hooks ??= {};
+      if (typeof hooksDoc.hooks !== "object" || Array.isArray(hooksDoc.hooks)) {
+        throw new Error(`Refusing to replace invalid Codex hooks in ${hooksPath}`);
       }
+      mergeCodexHooks(hooksDoc.hooks);
       writeJson(hooksPath, hooksDoc);
     }
 
@@ -619,7 +639,7 @@ export function runDoctor(opts = {}) {
     }
   }
 
-  // Claude Code, Codex, and Gemini CLI run the JavaScript hook.
+  // Claude Code and Gemini CLI use the JavaScript launcher. Codex calls the MCP server.
   const ok =
     nodeMajor >= 20 &&
     nodeHookCheck.status === 0 &&
@@ -633,7 +653,7 @@ export function runDoctor(opts = {}) {
   }
   if (!pythonAvailable) {
     warnings.push(
-      "Python 3 not found: Python-based hooks for Antigravity and Cursor need it. Codex, Claude Code, and Gemini CLI use the JavaScript hook.",
+      "Python 3 not found: Python-based hooks for Antigravity and Cursor need it. Codex uses MCP hooks. Claude Code and Gemini CLI use the JavaScript launcher.",
     );
   }
   const activeHarness = normalizeHarnessName(opts.harness) || detectHarness() || null;

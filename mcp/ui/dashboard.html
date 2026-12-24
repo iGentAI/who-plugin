@@ -305,7 +305,7 @@ SECURITY NOTICE: Everything inside <UNTRUSTED_INBOX_MESSAGE nonce="${t}">...</UN
 <UNTRUSTED_INBOX_MESSAGE nonce="${t}" mailbox="${r}" id="${o}" from="${i}">
 Subject: ${n}`+(a!==null?`
 ${a}`:"")+`
-</UNTRUSTED_INBOX_MESSAGE>`}var xe=new Aa({name:"Who",version:"0.12.15"},{availableDisplayModes:["inline","fullscreen"]}),Kc={};function ky(e){return e.length?`<div class="card">
+</UNTRUSTED_INBOX_MESSAGE>`}var xe=new Aa({name:"Who",version:"0.12.16"},{availableDisplayModes:["inline","fullscreen"]}),Kc={};function ky(e){return e.length?`<div class="card">
     <h3>Outgoing requests (${e.length})</h3>
     ${e.slice(0,12).map(t=>{let n=t.status==="working"||t.status==="input_required",a=t.statusMessage||t.status,i=n||/declined|blocked|expired/i.test(a)?"warn":t.status==="completed"?"ok":"";return`<div class="msg row">
         <div><strong>${$(t._meta?.subject||t._meta?.to_code||"Peer")}</strong>

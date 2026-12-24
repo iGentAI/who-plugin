@@ -54,14 +54,20 @@ jobs:
           bun-version: 1.4.5
       - name: Check Codex marketplace installation layout and session hooks
         run: node --test --test-name-pattern="Codex marketplace" test/layout.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Build and validate universal remote OpenAI package
         run: |
           node scripts/package-codex.mjs --remote --out dist/who-openai-remote
           node scripts/test-codex-package.mjs dist/who-openai-remote
+          python scripts/zip-codex-package.py dist/who-openai-remote
       - name: Build Codex package
         run: bun scripts/package-codex.mjs --out dist/who-codex
       - name: Smoke test package with an empty PATH
-        run: node scripts/test-codex-package.mjs dist/who-codex
+        run: |
+          node scripts/test-codex-package.mjs dist/who-codex
+          python scripts/zip-codex-package.py dist/who-codex
       - uses: actions/setup-go@v5
         with:
           go-version-file: codex-go/go.mod
@@ -73,3 +79,4 @@ jobs:
           (cd codex-go && go vet ./... && go test -v -race ./...)
           node scripts/package-codex.mjs --public --out dist/who-codex-go
           node scripts/test-codex-package.mjs dist/who-codex-go
+          python scripts/zip-codex-package.py dist/who-codex-go

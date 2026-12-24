@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 import { AgentInboxClient } from "../mcp/lib/client.mjs";
 import { runDoctor } from "../mcp/lib/installer.mjs";
 import { codexFiles } from "../scripts/sync-codex-plugin.mjs";
+import { checkThreads } from "../scripts/check-codex-threads.mjs";
+import { checkCatalog } from "../scripts/check-who-events.mjs";
 // walk() skips what .gitignore keeps out of commits (__pycache__, .pyc, .DS_Store, node_modules).
 import { CLAUDE_ONLY, copiedPaths, diffPlugin, walk } from "../scripts/sync-claude-plugin.mjs";
 
@@ -106,6 +108,27 @@ test("the copied server, hook, and doctor run from plugins/claude", async () => 
   }
 });
 
+test("Codex marketplace review rejects unscoped or content-bearing cloud webhooks", () => {
+  const schema = (...fields) => ({
+    type: "object", additionalProperties: false, required: fields,
+    properties: Object.fromEntries(fields.map((k) => [k, { type: "string" }])),
+  });
+  const event = {
+    name: "inbox.message.available", delivery: ["webhook"],
+    inputSchema: schema("mailbox_code", "route"), payloadSchema: schema("mailbox_code", "msg_id"),
+  };
+  event.inputSchema.required = ["mailbox_code"];
+  const tools = ["profile", "list_mine", "read", "send", "reply", "discover", "directory_search", "reputation"]
+    .map((name) => ({ name: "remote_inbox_" + name }));
+  const check = () => checkCatalog({ capabilities: { events: {} } }, { events: [event] }, { tools });
+  check();
+  event.inputSchema.required = [];
+  assert.throws(check);
+  event.inputSchema.required = ["mailbox_code"];
+  event.payloadSchema.properties.body = { type: "string" };
+  assert.throws(check);
+});
+
 test("Codex marketplace installs a standalone Node server with session-scoped hooks", async () => {
   const marketplace = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, ".agents/plugins/marketplace.json"), "utf8"));
   const source = path.join(REPO_ROOT, marketplace.plugins.find((p) => p.name === "who").source.path);
@@ -141,6 +164,7 @@ test("Codex marketplace installs a standalone Node server with session-scoped ho
     assert.equal(run.status, 0, run.stderr);
     const reply = run.stdout.trim().split("\n").map((s) => JSON.parse(s)).find((r) => r.id === 2);
     assert.equal(JSON.parse(reply.result.content[0].text).harness, "codex");
+    await checkThreads(process.execPath, server.args, path.join(root, server.cwd));
 
     const hooks = JSON.parse(read(manifest.hooks)).hooks;
     const invoke = (event, session_id) => {
@@ -158,18 +182,34 @@ test("Codex marketplace installs a standalone Node server with session-scoped ho
     const mailbox = (code, pin) => ({
       code, displayCode: "a-" + code, harnessType: "codex", dispatchMode: "pinned_session", pinnedConversationId: pin,
     });
-    const a = mailbox("codex111", "session-1");
-    const b = mailbox("codex222", "session-2");
+    const a = mailbox("codex111", "01912345-0000-7000-8000-000000000001");
+    const b = mailbox("codex222", "01912345-0000-7000-8000-000000000002");
     client._saveState({ defaultCode: a.code, mailboxes: { [a.code]: a, [b.code]: b }, peerPins: {} });
     // The most recently active session must not capture the other session's mail.
-    invoke("SessionStart", "session-2");
+    invoke("SessionStart", b.pinnedConversationId);
+    await Promise.all([a, b].map((mb) => client.runWithCallerConversation(mb.pinnedConversationId, async () => {
+      await Promise.resolve();
+      assert.deepEqual(client._resolveInitialSessionPin(), {
+        dispatchMode: "pinned_session", pinnedConversationId: mb.pinnedConversationId,
+      });
+      assert.equal(client._resolveInitialSessionPin({ dispatchMode: "manual_triage" }).pinnedConversationId, null);
+      assert.equal(client.getLocalMailbox(null).code, mb.code);
+    })));
+    client.runWithCallerConversation(null, () => {
+      assert.equal(client._resolveInitialSessionPin().pinnedConversationId, null);
+      assert.throws(() => client.getLocalMailbox(null), /No unique/);
+    });
     for (const mb of [a, b]) {
       const msg = { id: "m-" + mb.code, seq: 1, kind: "notice", status: "available", body_text: "For " + mb.code };
       const target = await client._resolveTargetLocalConversation(mb, msg);
       assert.equal(target, mb.pinnedConversationId);
       client._recordLocalInbox(target, mb, msg);
     }
-    const stop = invoke("Stop", "session-2");
+    client.runWithCallerConversation(a.pinnedConversationId, () => {
+      assert.equal(client._resolveMailboxForMessage(null, "m-codex222").code, a.code);
+      assert.equal(client._findLocalMessageById("m-codex222", a.displayCode), null);
+    });
+    const stop = invoke("Stop", b.pinnedConversationId);
     assert.equal(stop.decision, "block");
     assert.doesNotMatch(stop.reason, /codex111|codex222/);
     for (const [mine, other] of [[b, a], [a, b]]) {

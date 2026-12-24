@@ -69,6 +69,12 @@ func (s *codexStore) SaveState(state who.StoreState) error {
 }
 
 func (s *codexStore) UpdateState(update func(*who.StoreState) bool) (who.StoreState, error) {
+	return s.update(update, "", "")
+}
+
+// The Go SDK does not model pinnedConversationId. Add it to the same atomic
+// write as registration or an explicit pin, preserving other runtimes' fields.
+func (s *codexStore) update(update func(*who.StoreState) bool, thread, code string) (who.StoreState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lock := s.StatePath + ".lockdir"
@@ -106,6 +112,12 @@ func (s *codexStore) UpdateState(update func(*who.StoreState) bool) (who.StoreSt
 	merged, err := mergeState(before, after, stored)
 	if err != nil {
 		return state, err
+	}
+	if thread != "" {
+		merged, err = pinDocument(stored, merged, thread, code)
+		if err != nil {
+			return state, err
+		}
 	}
 	f, err := os.CreateTemp(s.DataDir, ".mailboxes-*.json")
 	if err != nil {

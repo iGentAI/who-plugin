@@ -177,7 +177,14 @@ func (b *inbox) dashboard(ctx context.Context, focus string) (object, string, er
 	if err != nil {
 		return nil, "", err
 	}
+	view, err := b.view(currentThread(ctx))
+	if err != nil {
+		return nil, "", err
+	}
 	if focus != "" {
+		if strings.TrimPrefix(strings.ToLower(strings.TrimSpace(focus)), "a-") == "" {
+			return nil, "", fmt.Errorf("invalid mailbox_code")
+		}
 		mb, err := b.client.GetLocalMailbox(focus)
 		if err != nil {
 			return nil, "", err
@@ -185,15 +192,23 @@ func (b *inbox) dashboard(ctx context.Context, focus string) (object, string, er
 		local = []who.LocalMailbox{mb}
 	}
 	mailboxes := make([]object, 0, len(local))
+	candidates := []object{}
 	lines := make([]string, 0, len(local))
 	for _, mb := range local {
+		if focus == "" && view.bindings[mb.Code] != "here" && view.selected != mb.Code {
+			if currentThread(ctx) != "" && view.bindings[mb.Code] == "unbound" && (mb.DispatchMode == "" || mb.DispatchMode == "manual_triage") {
+				candidates = append(candidates, object{"code": mb.DisplayCode, "name": mb.Name})
+			}
+			continue
+		}
 		claimed := mb.OwnerHandle != ""
 		hadClaimURL := mb.ClaimURL != ""
 		entry := object{
 			"code": mb.DisplayCode, "short_code": mb.Code, "url": mb.URL, "alias": mb.Alias,
 			"claimed": claimed, "claim_pending": !claimed && hadClaimURL,
 			"name": mb.Name, "owner": mb.OwnerHandle,
-			"ws_state": "disconnected", "dispatch_mode": mb.DispatchMode, "has_root_key": mb.HasRootKey,
+			"ws_state": "manual", "dispatch_mode": mb.DispatchMode, "has_root_key": mb.HasRootKey,
+			"thread_binding":   view.bindings[mb.Code],
 			"pending_pairings": []object{}, "published_topics": []object{}, "subscriptions": []object{},
 			"messages": []who.ReceivedMessage{},
 		}
@@ -222,14 +237,18 @@ func (b *inbox) dashboard(ctx context.Context, focus string) (object, string, er
 		lines = append(lines, fmt.Sprintf("%s (%s)", mb.Name, mb.DisplayCode))
 	}
 	if len(lines) == 0 {
-		lines = append(lines, "No Who addresses configured yet. Use inbox_init_mailbox to make one.")
+		lines = append(lines, "No inbox selected for this Codex thread. Check inbox_status before creating or pinning one.")
 	}
 	snapshot := object{
 		"base_url": b.client.BaseURL, "plugin_version": version, "mailboxes": mailboxes, "tasks": []object{},
-		"generated_at": time.Now().UTC().Format(time.RFC3339),
+		"generated_at":  time.Now().UTC().Format(time.RFC3339),
+		"thread_scoped": true, "focus_code": focus,
 	}
 	if upd := b.updates.status(); upd != nil && upd.Outdated {
 		snapshot["plugin_update"] = upd
+	}
+	if len(mailboxes) == 0 && len(candidates) > 0 {
+		snapshot["pin_candidates"] = candidates
 	}
 	return snapshot, strings.Join(lines, "\n"), nil
 }

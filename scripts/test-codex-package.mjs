@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { checkThreads } from "./check-codex-threads.mjs";
 
 const PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 const MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
@@ -79,6 +80,11 @@ assert.match(who.cwd, /^(?:\.\/|\$\{PLUGIN_ROOT\}(?:\/|$)|\$\{PLUGIN_DATA\}(?:\/
 
 const executable = path.join(root, who.command);
 const hasHooks = Boolean(openai.hooks);
+if (!hasHooks) {
+  assert.equal(openai.review?.test_cases?.positive?.length, 5);
+  assert.equal(openai.review?.test_cases?.negative?.length, 3);
+  assert.equal(openai.review?.commerce, false);
+}
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "who-codex-package-"));
 try {
   const emptyPath = path.join(temporary, "empty-path");
@@ -164,6 +170,13 @@ try {
   assert.ok(dashboard.text.length > 10_000, "The executable should include the full dashboard.");
   const tools = replies.find((reply) => reply.id === 3)?.result?.tools ?? [];
   assert.ok(tools.length >= 10, "Packaged MCP server must expose tools");
+  assert.ok(tools.some((t) => t.name === "inbox_pin_here"));
+  for (const tc of openai.review?.test_cases?.positive ?? []) {
+    for (const name of tc.tools_triggered.split(", ")) {
+      assert.ok(tools.some((t) => t.name === name), "Review case uses unavailable tool " + name);
+    }
+  }
+  await checkThreads(executable, who.args, temporary);
   for (const t of tools) {
     assert.equal(typeof t.annotations?.readOnlyHint, "boolean", `${t.name} missing readOnlyHint`);
     assert.equal(typeof t.annotations?.destructiveHint, "boolean", `${t.name} missing destructiveHint`);

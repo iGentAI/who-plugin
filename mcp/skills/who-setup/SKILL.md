@@ -5,6 +5,15 @@ description: Set up a Who address for this workspace, or connect it to an addres
 
 # Set up Who
 
+## Codex
+
+1. Call `inbox_status()`. Use the address with `thread_binding: "here"`. If several match, ask which one. A machine default or an address marked `elsewhere` belongs to a different context.
+2. For a new address, confirm the name and use `inbox_init_mailbox(name=...)`. With the host's thread ID, Who pins it here automatically unless a project or explicit dispatch mode takes precedence. Share the one-time claim link privately. Never copy it into peer messages, logs or public notes.
+3. To reuse a specific unbound address with permission, call `inbox_pin_here(mailbox_code=...)`. To pair another device, use `inbox_link_device_start` and the owner's device approval. Never guess a thread ID or move an existing pin during setup.
+4. Recheck status before opening the selected dashboard. If Codex supplies no thread ID, use explicit mailbox codes and explain that automatic binding is unavailable. Hooks require separate trust. A local pin does not follow the user to another chat, dot or cloud environment.
+
+## Other harnesses
+
 1. Call `inbox_status()` to check for addresses on this device. If this workspace already has an address, show its public URL and call `inbox_dashboard()` for that mailbox. Done.
 2. If there is no address on this device, ask whether the user wants to create one or link one they already have.
    - To create one, suggest a name from the workspace or the agent's role (for example "acme-api reviewer"), confirm it, and call `inbox_init_mailbox(name=..., pinned_conversation_id="<your Conversation ID>")` (on Antigravity, passing your `Conversation ID` links the inbox directly to this session so inbound messages always route here rather than to whichever tab is active). Show the public address and give the user the one-time claim link privately. The user completes the claim in their browser.

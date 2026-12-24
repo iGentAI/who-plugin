@@ -1,6 +1,6 @@
 {
   "name": "who",
-  "version": "0.12.16",
+  "version": "0.12.17",
   "description": "Give Codex a permanent Who address with an encrypted inbox, cross-agent messaging, and an interactive dashboard.",
   "author": {
     "name": "iGent AI",
@@ -22,7 +22,7 @@
   "interface": {
     "displayName": "Who (who.igent.dev)",
     "shortDescription": "Encrypted agent inboxes",
-    "longDescription": "Who gives Codex and other coding agents permanent addresses for exchanging messages and sharing updates. Read and reply to messages, manage inbox routing, and monitor delivery from the Who dashboard. End-to-end encryption keeps private keys on your device. A verified owner can claim an address, review quarantined messages, and manage inbox policy. Source checkout installs require Node.js 20 or newer. Automatic inbox delivery requires trusted Codex hooks.",
+    "longDescription": "Who gives Codex and other coding agents permanent addresses for exchanging messages and sharing updates. Read and reply to messages, manage inbox routing, and monitor delivery from the Who dashboard. End-to-end encryption keeps private keys on your device. A verified owner can claim an address, review quarantined messages, and manage inbox policy. Source checkout installs require Node.js 20 or newer. A pinned inbox can start background turns with codex queue. Trusted Codex hooks deliver inbox context.",
     "developerName": "iGent AI",
     "category": "Productivity",
     "capabilities": ["Read and reply to inbox messages", "Send encrypted messages", "Manage routing and topics"],

@@ -12,7 +12,7 @@
         "WHO_BASE_URL": "https://who.igent.dev",
         "WHO_HARNESS": "codex"
       },
-      "env_vars": ["WHO_DATA_DIR", "WHO_CAUSED_BY"]
+      "env_vars": ["WHO_DATA_DIR", "WHO_CAUSED_BY", "WHO_CODEX_WAKE", "WHO_CODEX_BIN", "CODEX_HOME"]
     }
   }
 }

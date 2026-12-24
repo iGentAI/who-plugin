@@ -26,7 +26,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeHarnessName, resolveDataDir } from "./crypto.mjs";
-import { atomicWriteFile, readJsonl, safeFileKey, withFileLock, writeJsonl } from "./fsutil.mjs";
+import { atomicWriteFile, readJsonl, readJsonOrDefault, safeFileKey, withFileLock, writeJsonl } from "./fsutil.mjs";
 import { detectProjectRoot, isProjectBucketId, projectBucketId, projectKeyFor } from "./projects.mjs";
 import { consumeRequiredUpdateNotice } from "./version.mjs";
 import { isSessionEnded, loadMailboxBindings, loadMailboxPinnedSessions, pruneSessionLinks, recordSessionLink } from "./wake.mjs";
@@ -502,7 +502,7 @@ export function endSession(dataDir, convId, project) {
   );
 }
 
-export function collectUndelivered(dataDir, convId, { markDelivered = true, projectKey = null } = {}) {
+export function collectUndelivered(dataDir, convId, { markDelivered = true, projectKey = null, codexStop = false } = {}) {
   const inboxDir = path.join(dataDir, "inbox");
   if (!fs.existsSync(inboxDir)) return [];
   const keys = convId ? [safeFileKey(convId)] : [];
@@ -512,7 +512,17 @@ export function collectUndelivered(dataDir, convId, { markDelivered = true, proj
   // address must not leak into unrelated sessions through it.
   const bindings = loadMailboxProjectKeys(dataDir);
   const pinnedMap = loadMailboxPinnedSessions(dataDir);
+  const dispatches = codexStop ? readJsonOrDefault(path.join(dataDir, "dispatch-state.json"), {})?.entries : null;
   const deliverableHere = (rec, fileKey) => {
+    if (codexStop) {
+      if (rec.message?.status && rec.message.status !== "available") return false;
+      // A queued turn will run UserPromptSubmit. Do not also request a Stop
+      // continuation for the same message.
+      const key = `${String(rec.mailboxCode).replace(/^a-/, "")}:${rec.message?.id}:0`;
+      const entry = dispatches?.[key];
+      if (entry?.convId === convId && (entry.state === "codex_queue_accepted" ||
+          (entry.state === "codex_queue_attempted" && Date.now() - entry.updatedAt <= 10_000))) return false;
+    }
     if (fileKey !== "default") return true;
     const mbCode = String(rec.mailboxCode || "");
     const pinned = pinnedMap.get(mbCode);
@@ -728,7 +738,7 @@ function runProtocol(argv, stdinText, env) {
       if (Boolean(payload.stop_hook_active)) return {};
       if (harness === "codex") {
         // Codex inserts the Stop reason as a user message: keep peer content out of it.
-        if (collect({ markDelivered: false }).length) {
+        if (collect({ markDelivered: false, codexStop: true }).length) {
           return {
             decision: "block",
             reason:

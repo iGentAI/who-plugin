@@ -57,7 +57,7 @@ UNEXPANDED_TEMPLATE_RE = re.compile(r"\$\{[^}]+\}")
 INLINE_BODY_LIMIT = 4000
 SPILL_PREVIEW_LIMIT = 1500
 
-PLUGIN_VERSION = "0.12.16"
+PLUGIN_VERSION = "0.12.17"
 PLUGIN_REPOSITORY_URL = "https://github.com/iGentAI/who-plugin"
 UPDATE_CACHE_FILENAME = "plugin-update.json"
 UPDATE_CACHE_MAX_AGE_SEC = 7 * 24 * 3600
@@ -880,6 +880,7 @@ def collect_undelivered(
     *,
     mark_delivered: bool = True,
     project_key: str | None = None,
+    codex_stop: bool = False,
 ) -> list[dict[str, Any]]:
     inbox_dir = data_dir / "inbox"
     if not inbox_dir.exists():
@@ -893,8 +894,26 @@ def collect_undelivered(
     # address must not leak into unrelated sessions through it.
     bindings = load_mailbox_project_keys(data_dir)
     pinned_map = load_mailbox_pinned_sessions(data_dir)
+    dispatches = {}
+    if codex_stop:
+        try:
+            state = json.loads((data_dir / "dispatch-state.json").read_text(encoding="utf-8"))
+            if isinstance(state, dict) and isinstance(state.get("entries"), dict):
+                dispatches = state["entries"]
+        except (OSError, ValueError):
+            pass
 
     def deliverable_here(rec: dict[str, Any], file_key: str) -> bool:
+        if codex_stop:
+            if (rec.get("message") or {}).get("status") not in (None, "available"):
+                return False
+            code = str(rec.get("mailboxCode") or "").removeprefix("a-")
+            entry = dispatches.get(f"{code}:{(rec.get('message') or {}).get('id')}:0")
+            if isinstance(entry, dict) and entry.get("convId") == conv_id and (
+                entry.get("state") == "codex_queue_accepted"
+                or (entry.get("state") == "codex_queue_attempted" and time.time() * 1000 - entry.get("updatedAt", 0) <= 10_000)
+            ):
+                return False
         if file_key != "default":
             return True
         mb_code = str(rec.get("mailboxCode") or "")
@@ -1128,7 +1147,7 @@ def main() -> None:
             if harness == "codex":
                 # Codex inserts the Stop reason as a user message. Keep peer content
                 # out of it and leave the messages pending for MCP or the next prompt.
-                if collect(mark_delivered=False):
+                if collect(mark_delivered=False, codex_stop=True):
                     emit({
                         "decision": "block",
                         "reason": "Who received new inbox mail. Use the Who MCP inbox tools to inspect it. "

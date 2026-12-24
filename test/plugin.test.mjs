@@ -9,7 +9,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { AgentInboxClient, normalizeBaseUrl, parseInboxAddress, resolveAgentApiCommand } from "../mcp/lib/client.mjs";
-import { parseCodexQueueBindings, resolveCodexBin } from "../mcp/lib/codex-queue.mjs";
+import { parseCodexQueueBindings, queueCodexNotice, resolveCodexBin } from "../mcp/lib/codex-queue.mjs";
+import { runInboxHook } from "../mcp/lib/hook.mjs";
 import {
   LocalKeyVault,
   MAX_SECURITY_I_LINE_BYTES,
@@ -67,6 +68,72 @@ for (const k of Object.keys(process.env)) {
     delete process.env[k];
   }
 }
+
+test("Codex MCP and daemon wake the exact pin once for each message Who makes available", async () => {
+  const dataDir = makeTmpDir();
+  const threadId = crypto.randomUUID(), other = crypto.randomUUID();
+  const calls = [];
+  const options = {
+    harness: "codex", autoConnect: false, useKeychain: false, codexPinnedWake: true,
+    codexQueueRunner: async request => { calls.push(request); return crypto.randomUUID(); },
+  };
+  const a = new AgentInboxClient(dataDir, options);
+  const b = new AgentInboxClient(dataDir, { ...options, isDaemon: true });
+  const mb = {
+    code: "testabcd", displayCode: "a-testabcd", harnessType: "codex", dispatchMode: "pinned_session",
+    pinnedConversationId: threadId, routeRules: { elsewhere: other },
+  };
+  const owner = {
+    id: "m_owner", seq: 1, from_code: "owner:github:fixture", status: "available", content_mode: "plaintext",
+    route: "owner", kind: "request", body_text: "Only in untrusted context",
+    security_verdict: { decision: "allow", e2ee: false, trust_tier: "same_owner", reasons: ["owner_browser_console_send"] },
+  };
+  const decision = (action, verdict = "allow") => ({ decision: verdict, e2ee: false, triage: { wake_action: action } });
+  const digest = { ...owner, id: "m_digest", seq: 2, security_verdict: decision("queue_digest") };
+  const held = { ...owner, id: "m_held", seq: 3, status: "quarantined", security_verdict: decision("quarantine", "quarantine") };
+  const hook = event => runInboxHook(["--harness=codex", "--data-dir", dataDir],
+    JSON.stringify({ hook_event_name: event, session_id: threadId, stop_hook_active: false }));
+  try {
+    a._saveState({ defaultCode: mb.code, mailboxes: { [mb.code]: mb } });
+    const mode = () => a.runWithCallerConversation(threadId, () => a.listLocalMailboxes()[0].codex_wake);
+    assert.equal(mode(), "pinned_session");
+    const messages = [
+      owner, digest, held, { ...owner, id: "m_route", seq: 4, route: "elsewhere" },
+      { ...owner, id: "m_claimed", seq: 5, status: "claimed" },
+      { ...owner, id: "m_done", seq: 6, status: "acked" },
+      // A local decryption failure must never become a second admission filter.
+      { id: "m_encrypted", seq: 7, status: "available", content_mode: "e2ee_v2" },
+    ];
+    a._signedFetch = b._signedFetch = async () => ({ messages });
+    await Promise.all([a.syncMailbox(mb.code), b.syncMailbox(mb.code)]);
+    const notice = (messageId, target = threadId) => ({ mailboxCode: mb.displayCode, messageId, threadId: target, resume: true });
+    assert.deepEqual(calls, [notice(owner.id), notice(digest.id), notice("m_encrypted")]);
+    assert.equal(a._findRecordedMessageAtSeq(mb.displayCode, "m_encrypted", 7).record.message.decrypted, false);
+    assert.deepEqual(hook("Stop"), {}, "no second turn for queued notices");
+    assert.match(hook("UserPromptSubmit").hookSpecificOutput.additionalContext, /Only in untrusted context/);
+    assert.deepEqual(hook("UserPromptSubmit"), {});
+    messages.push({ ...held, seq: 8, status: "available", approved_at: 123 });
+    messages.push({ ...owner, seq: 9, redelivery_count: 1 });
+    await a.syncMailbox(mb.code);
+    assert.deepEqual(calls.map(c => c.messageId), [owner.id, digest.id, "m_encrypted", held.id]);
+
+    const peer = { ...owner, id: "m_peer", from_code: "a-peerabcd", route: null, security_verdict: decision("wake") };
+    a.setLocalRouting(mb.code, { pinnedConversationId: other });
+    await a._queueCodexInboxNotice(mb, peer, threadId);
+    a.setLocalRouting(mb.code, { pinnedConversationId: null });
+    assert.equal(mode(), "unbound");
+    await a._queueCodexInboxNotice(mb, peer, other);
+    assert.equal(calls.length, 4);
+    a.setLocalRouting(mb.code, { pinnedConversationId: other });
+    await a._queueCodexInboxNotice(mb, peer, other);
+    assert.deepEqual(calls[4], notice(peer.id, other));
+    assert.throws(() => queueCodexNotice({ ...calls[4], codexBin: "codex" }), { code: "ENOENT" });
+  } finally {
+    a.shutdown();
+    b.shutdown();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
 
 test("Codex queue requires a bound chat and authenticated peer and admits each notice once", async () => {
   const dataDir = makeTmpDir();

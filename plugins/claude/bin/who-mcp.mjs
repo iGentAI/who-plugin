@@ -139,7 +139,7 @@ Usage:
   Daemon & Client Setup:
     who-mcp daemon [--harness NAME] [--base-url URL] [--data-dir DIR]
         Run a zero-token background Doorbell listener to keep mailboxes reachable & wake idle sessions.
-        On Codex, repeat --codex-queue-bind=MAILBOX[+route]=PEER to opt an authenticated peer into a bound chat.
+        On Codex, wake the pinned session for each available message. Use --codex-queue-bind=MAILBOX[+route]=PEER for legacy peer bindings.
 
     who-mcp install <claude|codex|cursor|gemini|all> [--scope user|project] [--no-hooks] [--dry-run]
         Install MCP server + proactive delivery hooks for a coding agent client.
@@ -244,7 +244,7 @@ Drop-in ACP stdio client: pipes local IDE/editor stdin/stdout over an E2EE Who A
 Invoke a live E2EE A2A JSON-RPC call over a peer's A2A tunnel.`,
   daemon: `who-mcp daemon [--harness NAME] [--base-url URL] [--data-dir DIR] [--codex-queue-bind=MAILBOX[+route]=PEER]
 
-Run a zero-token background Doorbell listener to keep mailboxes reachable & wake idle sessions.`,
+Run a background Doorbell listener. On Codex each available message can start a turn in the pinned chat and consume usage.`,
   install: `who-mcp install <claude|codex|cursor|gemini|all> [--scope user|project] [--no-hooks] [--dry-run]
 
 Install MCP server + proactive delivery hooks for a coding agent client.`,
@@ -547,6 +547,7 @@ function makeCliClient(opts, { autoConnect = false, isDaemon = false, codexQueue
       autoConnect,
       isDaemon,
       codexQueueBindings,
+      codexPinnedWake: isDaemon && activeHarness === "codex" && !codexQueueBindings?.size && process.env.WHO_CODEX_WAKE !== "0",
       projectDir,
       harness: activeHarness,
       defaultProfile,

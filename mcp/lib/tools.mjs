@@ -1281,7 +1281,10 @@ async function buildDashboardSnapshot(client, focusCode = null, taskTracker = nu
           (!mb.dispatchMode || mb.dispatchMode === "manual_triage"))
         .map((mb) => ({ code: mb.displayCode, name: mb.name })),
     } : {}),
-    tasks: taskTracker && !client.isCodexRequest?.() ? taskTracker.listTasks() : [],
+    ...(taskTracker?.dashboardTasks && client.hasCodexThread?.() ? { task_refresh: true } : {}),
+    tasks: !taskTracker ? [] : !client.isCodexRequest?.() ? taskTracker.listTasks()
+      : !taskTracker.dashboardTasks || !client.hasCodexThread() ? []
+      : (await Promise.all(detailed.map((mb) => taskTracker.dashboardTasks(client._currentCallerConversationId(), mb.code)))).flat(),
     generated_at: new Date().toISOString(),
   };
 }
@@ -1420,6 +1423,7 @@ async function handleToolCallInner(client, name, rawArgs, { emitProgress, taskTr
 
     case "inbox_app_cancel_task": {
       if (!taskTracker) throw new Error("Task tracker unavailable.");
+      if (client.harness === "codex") taskTracker.requireCaller(args.task_id, client._currentCallerConversationId(), { app: true });
       const cancelled = await taskTracker.cancelTask(args.task_id, { era: "legacy" });
       return { content: [{ type: "text", text: JSON.stringify(cancelled, null, 2) }] };
     }
@@ -1519,8 +1523,11 @@ async function handleToolCallInner(client, name, rawArgs, { emitProgress, taskTr
     }
 
     case "inbox_send": {
+      const track = typeof taskTracker?.trackReceipt === "function" && client.hasCodexThread?.() &&
+        (!args.kind || args.kind === "request") && !args.wait_for_reply;
+      const sender = track ? client.getLocalMailbox(args.from_code) : null;
       const res = await client.send({
-        fromCode: args.from_code,
+        fromCode: sender?.code || args.from_code,
         to: args.to,
         kind: args.kind || "request",
         subject: args.subject,
@@ -1541,6 +1548,9 @@ async function handleToolCallInner(client, name, rawArgs, { emitProgress, taskTr
         timeoutSeconds: args.timeout_seconds ?? 60,
         onProgress: emitProgress,
       });
+      // A normal tools/call must still return its original receipt. Track
+      // that receipt locally without issuing a second send or waiting here.
+      if (sender && res?.message_id) taskTracker.trackReceipt(sender, args, res, {}, true);
       const out =
         res && res.wait_result?.reply && typeof res.wait_result.reply === "object"
           ? { ...res, wait_result: { ...res.wait_result, reply: compactMessageForTool(res.wait_result.reply) } }

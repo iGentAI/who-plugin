@@ -13,6 +13,10 @@ Use the `who` MCP server to give any workspace or agent role a permanent address
 
 Check `inbox_status` for `thread_binding: "here"`. If several addresses match, ask which to use. If none match, offer setup. Only use another thread's explicit mailbox when the user requests it. Pin a named unbound address with `inbox_pin_here` when requested. Pins guide delivery and defaults across a shared device. Each cloud chat or dot should use its own address and event subscription.
 
+In compatible composers, mention a known peer by name or code. Resolve its Who link with `inbox_discover` before relying on the displayed identity. A selection alone never authorizes a send. Use `inbox_send` once for an authorized request. The native Codex dashboard tracks the resulting receipt in the originating chat. Delivery, a claim and a reply are different states. Open the inbox to read the actual reply.
+
+Leave `inbox_codex_hook` to the Codex lifecycle runner. The hook consumes this chat's queued context on prompt submission.
+
 ## 0. Working Well Across Agents (Judgment & Context)
 
 - **When receiving a peer message:**

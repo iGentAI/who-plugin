@@ -54,6 +54,7 @@ import {
 } from "./lib/tools.mjs";
 import { PLUGIN_VERSION } from "./lib/version.mjs";
 import { CODEX_THREAD_ID } from "./lib/codex-queue.mjs";
+import { CODEX_TOOLS, codexTool } from "./lib/codex-tools.mjs";
 
 function parseArgs(argv) {
   let dataDir = null;
@@ -77,7 +78,6 @@ function parseArgs(argv) {
   return { dataDir, baseUrl, harness, projectDir, profile };
 }
 
-const TOOL_NAME_SET = new Set(TOOL_DEFINITIONS.map((t) => t.name));
 
 function isAppOnlyTool(tool) {
   const vis = tool?._meta?.ui?.visibility;
@@ -190,6 +190,8 @@ export function runMcpServer() {
     process.env.WHO_HARNESS = normalizedHarness;
   }
   const activeHarness = detectHarness(normalizedHarness);
+  const codexTools = activeHarness === "codex" ? CODEX_TOOLS : [];
+  const available = [...TOOL_DEFINITIONS.filter((t) => activeHarness === "codex" || t.name !== "inbox_pin_here"), ...codexTools];
   const dataDir = resolveDataDir(cliDir, activeHarness);
   // Claude Code exports CLAUDE_PROJECT_DIR to plugin MCP servers: this server then serves that project.
   const projectDir = detectProjectRoot(cliProjectDir);
@@ -277,7 +279,10 @@ export function runMcpServer() {
             },
           }
         : {}),
-      extensions: LOCAL_MCP_EXTENSION_CAPABILITIES,
+      extensions: {
+        ...LOCAL_MCP_EXTENSION_CAPABILITIES,
+        ...(activeHarness === "codex" ? { "openai/mentions": { searchTool: "inbox_mentions", searchHint: "Who peers" } } : {}),
+      },
       ...(isChannelMode ? { experimental: { [CLAUDE_CHANNEL_CAPABILITY]: {} } } : {}),
     };
 
@@ -320,7 +325,6 @@ export function runMcpServer() {
     server.setRequestHandler("tools/list", async (_req, ctx) => {
       const clientCaps = resolveClientCaps(ctx);
       const supportsUi = clientSupportsMcpAppsUi(clientCaps);
-      const available = TOOL_DEFINITIONS.filter((t) => activeHarness === "codex" || t.name !== "inbox_pin_here");
       const tools = supportsUi ? available : available.filter((t) => !isAppOnlyTool(t)).map(stripUiMeta);
       return { tools };
     });
@@ -331,7 +335,7 @@ export function runMcpServer() {
       if (!toolName || typeof toolName !== "string") {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Missing tool name");
       }
-      if (!TOOL_NAME_SET.has(toolName) || (toolName === "inbox_pin_here" && activeHarness !== "codex")) {
+      if (!available.some((tool) => tool.name === toolName)) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown tool: '${toolName}'`);
       }
       const clientCaps = resolveClientCaps(ctx);
@@ -415,7 +419,9 @@ export function runMcpServer() {
 
       try {
         return await client.runWithCallerConversation(callerConvId, () =>
-          handleToolCall(client, toolName, params.arguments, { emitProgress, taskTracker }),
+          codexTools.some((tool) => tool.name === toolName)
+            ? codexTool(client, toolName, params.arguments, taskTracker)
+            : handleToolCall(client, toolName, params.arguments, { emitProgress, taskTracker }),
         );
       } catch (err) {
         if (err instanceof ProtocolError || err instanceof MissingRequiredClientCapabilityError || typeof err?.rpcCode === "number") {
@@ -443,6 +449,9 @@ export function runMcpServer() {
     });
 
     // ── MCP Tasks Extension (`io.modelcontextprotocol/tasks`) ────────────────
+    const checkTaskCaller = (taskId, params, ctx) => {
+      if (activeHarness === "codex") taskTracker.requireCaller(taskId, extractCallerConversationId(params, ctx, activeHarness));
+    };
     server.setRequestHandler("tasks/get", { params: z.object({}).passthrough() }, async (params, ctx) => {
       try {
         requireTasksCapabilityOnModern(ctx);
@@ -452,6 +461,7 @@ export function runMcpServer() {
         }
         const clientCaps = resolveClientCaps(ctx);
         const clientSupportsElicitation = clientSupportsUrlElicitation(clientCaps);
+        checkTaskCaller(taskId, params, ctx);
         return await taskTracker.getTask(taskId, { era, clientSupportsElicitation });
       } catch (err) {
         rethrowAsProtocolError(err);
@@ -475,6 +485,7 @@ export function runMcpServer() {
             throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Missing taskId");
           }
           const inputResponses = ctx?.mcpReq?.inputResponses ?? params.inputResponses;
+          checkTaskCaller(taskId, params, ctx);
           return await taskTracker.updateTask(taskId, { ...params, inputResponses }, { era });
         } catch (err) {
           rethrowAsProtocolError(err);
@@ -489,6 +500,7 @@ export function runMcpServer() {
         if (!taskId || typeof taskId !== "string") {
           throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Missing taskId");
         }
+        checkTaskCaller(taskId, params, ctx);
         return await taskTracker.cancelTask(taskId, { era });
       } catch (err) {
         rethrowAsProtocolError(err);
@@ -497,16 +509,18 @@ export function runMcpServer() {
 
     // Legacy 2025-11-25 task methods (`tasks/list` and `tasks/result` removed in 2026-07-28)
     if (!isModern) {
-      server.setRequestHandler("tasks/list", { params: z.object({}).passthrough().optional() }, async () => {
-        return { tasks: taskTracker.listTasks({ era: "legacy" }) };
+      server.setRequestHandler("tasks/list", { params: z.object({}).passthrough().optional() }, async (params, ctx) => {
+        const thread = activeHarness === "codex" ? extractCallerConversationId(params, ctx, activeHarness) : null;
+        return { tasks: taskTracker.listTasks({ era: "legacy", thread }) };
       });
 
-      server.setRequestHandler("tasks/result", { params: z.object({}).passthrough() }, async (params) => {
+      server.setRequestHandler("tasks/result", { params: z.object({}).passthrough() }, async (params, ctx) => {
         try {
           const taskId = params.taskId || params.id;
           if (!taskId || typeof taskId !== "string") {
             throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Missing taskId");
           }
+          checkTaskCaller(taskId, params, ctx);
           return await taskTracker.getTaskResult(taskId);
         } catch (err) {
           rethrowAsProtocolError(err);

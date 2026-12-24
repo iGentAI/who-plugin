@@ -16,9 +16,13 @@
       {
         "hooks": [
           {
-            "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/hooks/inbox_hook.mjs\" --harness=codex",
-            "commandWindows": "node (Join-Path $env:PLUGIN_ROOT 'hooks/inbox_hook.mjs') --harness=codex",
+            "type": "mcp_tool",
+            "server": "who",
+            "tool": "inbox_codex_hook",
+            "input": {
+              "event": "UserPromptSubmit",
+              "session_id": "${session_id}"
+            },
             "timeout": 10
           }
         ]
@@ -28,9 +32,14 @@
       {
         "hooks": [
           {
-            "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/hooks/inbox_hook.mjs\" --harness=codex",
-            "commandWindows": "node (Join-Path $env:PLUGIN_ROOT 'hooks/inbox_hook.mjs') --harness=codex",
+            "type": "mcp_tool",
+            "server": "who",
+            "tool": "inbox_codex_hook",
+            "input": {
+              "event": "Stop",
+              "session_id": "${session_id}",
+              "stop_hook_active": "${stop_hook_active}"
+            },
             "timeout": 10
           }
         ]

@@ -32,6 +32,12 @@ Build and test desktop packages on each target OS and CPU. The ZIP tool preserve
 
 ## Review script
 
+For both local builds, discover a test peer and search for its name or code in a compatible composer. Check that the suggestion uses the canonical Who address and typing makes no relay requests. In the remote build, verify that only public directory entries appear, including when signed in. Selecting a suggestion should never send mail.
+
+Send one approved test request from chat A. Confirm that the progress panel changes as the peer claims and replies, that a draft in the open dashboard survives, and that chat B cannot see or cancel the request. Check that the progress response excludes message text, subjects, approval links and tokens. After a server restart, expect persisted progress in the native package and a fresh list in Who Desktop.
+
+For marketplace and manual installs, check that the startup hook runs as a command and the two turn hooks use the Who MCP server. A mismatched session ID must leave queued mail untouched.
+
 1. In a fresh Codex profile, install from the marketplace. Confirm both skills, the local server and three lifecycle hooks. Review the hooks before enabling. Open two simultaneous chats and use different sample addresses. Check `inbox_status()` in each. Verify `thread_available`, one address marked `here`, the other `elsewhere`, and no claim links. Reload both dashboards. Try to pin the second address in the first chat and confirm refusal.
 2. Repeat using the desktop package on a clean machine. Check the on-demand refresh label and local decryption of a fixture from a previously verified sender. With a host advertising `openai/message`, select **Draft in chat**. The composer should contain only a request referencing the mailbox and message IDs. Verify nothing is submitted or settled automatically. With no thread metadata, check that explicit addressing works and pinning is unavailable.
 3. Connect the remote plugin to a dedicated reviewer account. Verify OAuth and list its two sample mailboxes. In two eligible cloud conversations or dots, request separate subscriptions to `inbox.message.available`, each filtered by its own `mailbox_code`. Add an exact `route` filter to one. Confirm the host verifies the callback and records each subscription. A local chat does not inherit either one.

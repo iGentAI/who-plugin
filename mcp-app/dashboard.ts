@@ -102,11 +102,13 @@ interface EmailBillingSummary {
 }
 
 interface McpTaskItem {
+  can_cancel?: boolean;
   taskId: string;
   status: "working" | "input_required" | "completed" | "failed" | "cancelled";
   statusMessage?: string;
   lastUpdatedAt: string;
   _meta?: {
+    from_code?: string;
     message_id?: string;
     to_code?: string;
     subject?: string | null;
@@ -201,6 +203,7 @@ interface DashboardSnapshot {
   plugin_update?: PluginUpdateInfo | null;
   mailboxes: MailboxItem[];
   tasks?: McpTaskItem[];
+  task_refresh?: boolean;
   generated_at: string;
 }
 
@@ -335,10 +338,63 @@ function framePeerMessageForModel(opts: {
 }
 
 const app = new App(
-  { name: "Who", version: "0.12.14" },
+  { name: "Who", version: "0.12.15" },
   { availableDisplayModes: ["inline", "fullscreen"] },
 );
 const sessionClaimUrls: Record<string, string> = {};
+
+function progressHtml(rows: McpTaskItem[]): string {
+  if (!rows.length) return "";
+  return `<div class="card">
+    <h3>Outgoing requests (${rows.length})</h3>
+    ${rows.slice(0, 12).map((task) => {
+      const pending = task.status === "working" || task.status === "input_required";
+      const label = task.statusMessage || task.status;
+      const tone = pending || /declined|blocked|expired/i.test(label) ? "warn" : task.status === "completed" ? "ok" : "";
+      return `<div class="msg row">
+        <div><strong>${esc(task._meta?.subject || task._meta?.to_code || "Peer")}</strong>
+          <span class="badge ${tone}">${esc(label)}</span>
+          <div class="muted">${esc(task._meta?.message_id || task.taskId)}</div>
+        </div>
+        ${pending && task.can_cancel !== false ? `<button class="danger" data-cancel-task="${esc(task.taskId)}">Cancel request</button>` : ""}
+      </div>`;
+    }).join("")}
+  </div>`;
+}
+
+let progressTimer: number | undefined;
+let disposed = false;
+let progressEpoch = 0;
+
+function scheduleProgress(active: MailboxItem | null): void {
+  const epoch = ++progressEpoch;
+  window.clearTimeout(progressTimer);
+  const snapshot = currentSnapshot;
+  if (!active || !snapshot?.task_refresh || disposed || document.hidden || !app.getHostCapabilities()?.serverTools) return;
+  const code = active.short_code;
+  const working = snapshot.tasks?.some((t) => t._meta?.from_code === code && ["working", "input_required"].includes(t.status));
+  progressTimer = window.setTimeout(async () => {
+    try {
+      const result = await app.callServerTool({ name: "inbox_app_tasks", arguments: { mailbox_code: active.code } });
+      if (epoch !== progressEpoch || disposed || snapshot !== currentSnapshot) return;
+      const rows = (result.structuredContent as { tasks?: McpTaskItem[] } | undefined)?.tasks;
+      if (result.isError || !Array.isArray(rows)) return;
+      snapshot.tasks = [...(snapshot.tasks || []).filter((t) => t._meta?.from_code !== code), ...rows];
+      const target = root.querySelector<HTMLElement>("[data-progress]");
+      // Never rebuild a reply editor, steal focus or reset scroll on a timer.
+      if (target && !target.contains(document.activeElement)) target.innerHTML = progressHtml(rows);
+    } catch {
+      // Keep the last known state during a temporary disconnect.
+    } finally {
+      if (epoch === progressEpoch) scheduleProgress(active);
+    }
+  }, working ? 6000 : 20000);
+}
+
+document.addEventListener("visibilitychange", () => {
+  const boxes = currentSnapshot?.mailboxes || [];
+  scheduleProgress(boxes.find((mb) => mb.code === selectedCode) || boxes[0] || null);
+});
 
 function render(): void {
   if (!currentSnapshot) {
@@ -533,6 +589,7 @@ function render(): void {
           : ""
       }
 
+      <div data-progress>${progressHtml(tasks.filter((t) => !currentSnapshot.task_refresh || t._meta?.from_code === active.short_code))}</div>
       <div class="card">
         <h3>Inbox (${esc(available.length)})</h3>
         ${
@@ -597,31 +654,6 @@ function render(): void {
       </div>
 
       ${
-        tasks.length > 0
-          ? `<div class="card">
-               <h3>Active Tasks (${esc(tasks.length)})</h3>
-               ${tasks
-                 .slice(0, 12)
-                 .map((t) => {
-                   const activeTask = t.status === "working" || t.status === "input_required";
-                   const badgeCls = t.status === "completed" ? "ok" : activeTask ? "warn" : "";
-                   return `<div class="msg row">
-                     <div>
-                       <strong>${esc(t._meta?.subject || t.taskId)}</strong>
-                       <span class="badge ${badgeCls}">${esc(t.status)}</span>
-                       <div class="muted">to ${esc(t._meta?.to_code || "peer")} · ${esc(t.statusMessage || "")}</div>
-                     </div>
-                     <div class="actions">
-                       ${activeTask ? `<button class="danger" data-cancel-task="${esc(t.taskId)}">Cancel Task</button>` : ""}
-                     </div>
-                   </div>`;
-                 })
-                 .join("")}
-             </div>`
-          : ""
-      }
-
-      ${
         pubTopics.length > 0 || subs.length > 0
           ? `<div class="card">
                <h3>Pub/Sub Topics (${esc(pubTopics.length)} published · ${esc(subs.length)} subscribed)</h3>
@@ -682,6 +714,7 @@ function render(): void {
   `;
 
   bindHandlers(active);
+  scheduleProgress(active);
 }
 
 async function runToolAction(
@@ -919,11 +952,11 @@ function bindHandlers(active: MailboxItem | null): void {
       }
     };
   });
-  root.querySelectorAll<HTMLButtonElement>("[data-cancel-task]").forEach((btn) => {
-    btn.onclick = async () => {
-      const tid = btn.dataset.cancelTask || "";
-      await runToolAction("inbox_app_cancel_task", { task_id: tid }, `Cancelled MCP task ${tid}.`);
-    };
+  root.querySelector("[data-progress]")?.addEventListener("click", async (event) => {
+    const btn = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-cancel-task]");
+    if (!btn?.dataset.cancelTask || btn.disabled) return;
+    btn.disabled = true;
+    await runToolAction("inbox_app_cancel_task", { task_id: btn.dataset.cancelTask }, "Request cancelled.");
   });
   root.querySelectorAll<HTMLButtonElement>("[data-chat-id]").forEach((btn) => {
     btn.onclick = async () => {
@@ -1052,7 +1085,12 @@ app.ontoolcancelled = () => {
   render();
 };
 
-app.onteardown = async () => ({});
+app.onteardown = async () => {
+  disposed = true;
+  progressEpoch++;
+  window.clearTimeout(progressTimer);
+  return {};
+};
 
 app.onhostcontextchanged = (ctx) => {
   applyHostContextSafe(ctx);

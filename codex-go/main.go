@@ -16,7 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var version = "0.12.16"
+var version = "0.12.17"
 
 func main() {
 	if err := run(); err != nil {

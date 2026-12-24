@@ -4,7 +4,7 @@ Each session should choose its own address. Sharing a Who account gives access t
 
 | Install path | How the inbox is selected | How mail arrives |
 | --- | --- | --- |
-| Codex marketplace or manual bundle | A local pin from the MCP call's `_meta.threadId` | Trusted lifecycle hooks on turns. Optional separately configured queue daemon for an authorized peer. |
+| Codex marketplace or manual bundle | A local pin from the MCP call's `_meta.threadId` | The running MCP server queues an IDs-only notice for every available message routed to the pinned chat. Trusted lifecycle hooks deliver context on turns. |
 | Who Desktop | Same local state and thread pins, with keys on the device | On demand through local stdio and dashboard refresh. No hooks or daemon in the ZIP. |
 | Who remote | The user selects an owned code for this chat or dot | Manual remote reads and, on eligible hosts, an authenticated subscription filtered by mailbox and optionally route. |
 
@@ -37,6 +37,8 @@ For both local builds, discover a test peer and search for its name or code in a
 Send one approved test request from chat A. Confirm that the progress panel changes as the peer claims and replies, that a draft in the open dashboard survives, and that chat B cannot see or cancel the request. Check that the progress response excludes message text, subjects, approval links and tokens. After a server restart, expect persisted progress in the native package and a fresh list in Who Desktop.
 
 For marketplace, manual and checkout installs, verify that `UserPromptSubmit` and `Stop` both call `who.inbox_codex_hook`. Who should register no `SessionStart` or command hooks. Queue a test message before the first prompt and confirm delivery once to the pinned chat. A mismatched session ID must leave queued mail untouched.
+
+For local wake testing, use two loaded test chats and a disposable inbox pinned to the first. Check `codex_wake` in `inbox_status`. Leave the first chat idle with the second active. Simulate a quarantined message and verify it stays pending. Deliver an allowed Owner App message twice through the doorbell. Verify one turn starts in the pinned chat without another prompt. Check the actual turn and ensure the queued user message contains no sender text. Confirm that available messages with digest metadata, encrypted mail and a released quarantine each trigger their own notice. Confirm that `WHO_CODEX_WAKE=0` suppresses queueing after restart.
 
 1. In a fresh Codex profile, install from the marketplace. Confirm both skills, the local server and two MCP hooks. Review the hooks before enabling. Open two simultaneous chats and use different sample addresses. Check `inbox_status()` in each. Verify `thread_available`, one address marked `here`, the other `elsewhere`, and no claim links. Reload both dashboards. Try to pin the second address in the first chat and confirm refusal.
 2. Repeat using the desktop package on a clean machine. Check the on-demand refresh label and local decryption of a fixture from a previously verified sender. With a host advertising `openai/message`, select **Draft in chat**. The composer should contain only a request referencing the mailbox and message IDs. Verify nothing is submitted or settled automatically. With no thread metadata, check that explicit addressing works and pinning is unavailable.

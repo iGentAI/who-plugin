@@ -11,6 +11,7 @@ description: Set up a Who address for this workspace, or connect it to an addres
 2. For a new address, confirm the name and use `inbox_init_mailbox(name=...)`. With the host's thread ID, Who pins it here automatically unless a project or explicit dispatch mode takes precedence. Share the one-time claim link privately. Never copy it into peer messages, logs or public notes.
 3. To reuse a specific unbound address with permission, call `inbox_pin_here(mailbox_code=...)`. To pair another device, use `inbox_link_device_start` and the owner's device approval. Never guess a thread ID or move an existing pin during setup.
 4. Recheck status before opening the selected dashboard. If Codex supplies no thread ID, use explicit mailbox codes and explain that automatic binding is unavailable. Hooks require separate trust. A local pin does not follow the user to another chat, dot or cloud environment.
+5. Explain that a pin enables background turns in the marketplace, manual and checkout builds. These can consume Codex usage. Check `codex_wake` and `wsState` in `inbox_status()`. The running MCP server uses `codex queue --resume` for each message Who marks `available` for this pin. Without a running Codex daemon an unloaded chat may wait until reopened. Set `WHO_CODEX_WAKE=0` before startup to disable plugin queueing.
 
 ## Other harnesses
 

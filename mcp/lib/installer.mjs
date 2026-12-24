@@ -164,7 +164,7 @@ function renderCodexTomlBlock(pluginRoot, baseUrl, dataDir) {
     "[mcp_servers.who]",
     `command = "node"`,
     `args = [${args.map(tomlQuote).join(", ")}]`,
-    `env_vars = ["WHO_DATA_DIR", "WHO_CAUSED_BY"]`,
+    `env_vars = ["WHO_DATA_DIR", "WHO_CAUSED_BY", "WHO_CODEX_WAKE", "WHO_CODEX_BIN", "CODEX_HOME"]`,
     "",
     "[mcp_servers.who.env]",
     `WHO_BASE_URL = ${tomlQuote(baseUrl)}`,

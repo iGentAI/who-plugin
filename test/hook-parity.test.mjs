@@ -323,6 +323,22 @@ test("parity: Codex SessionStart is a no-op and Stop sends a notice without peer
   assert.doesNotMatch(r.raw.reason, /Body of/);
 });
 
+test("parity: Codex Stop leaves queued turns for prompt delivery", { skip: !hasPython }, (t) => {
+  const result = runBoth(t, {
+    setup: (dir) => {
+      writeInbox(dir, "c-1", [
+        rec("a-testabcd", msg("m-queued"), "2026-12-01T00:00:01Z"),
+      ]);
+      fs.writeFileSync(path.join(dir, "dispatch-state.json"), JSON.stringify({
+        entries: { "testabcd:m-queued:0": { convId: "c-1", state: "codex_queue_accepted" } },
+      }));
+    },
+    args: ["--harness=codex"],
+    payload: { hook_event_name: "Stop", session_id: "c-1", stop_hook_active: false },
+  });
+  assert.deepEqual(result.raw, {});
+});
+
 test("parity: Cursor sessionStart, beforeSubmitPrompt, and stop with and without loops", { skip: !hasPython }, (t) => {
   runBoth(t, { setup: richSetup, payload: { hook_event_name: "sessionStart", conversation_id: "cur-1" } });
   runBoth(t, { setup: richSetup, payload: { hook_event_name: "beforeSubmitPrompt", conversation_id: "cur-1" } });

@@ -198,7 +198,13 @@ export function runMcpServer() {
   const defaultProfile = cliProfile || process.env.WHO_PROFILE || null;
   let client;
   try {
-    client = new AgentInboxClient(dataDir, { baseUrl, projectDir, harness: activeHarness, defaultProfile });
+    client = new AgentInboxClient(dataDir, {
+      baseUrl, projectDir, harness: activeHarness, defaultProfile,
+      codexPinnedWake: activeHarness === "codex" && process.env.WHO_CODEX_WAKE !== "0",
+    });
+    client.on("codex_queue", ({ status, code }) => {
+      if (status === "unconfirmed") process.stderr.write(`Who: Codex queue unconfirmed (${code || "unknown"}). Mail remains in the inbox.\n`);
+    });
   } catch (err) {
     const code = err?.code ? `[${err.code}] ` : "";
     process.stderr.write(`Error: ${code}${err?.message || String(err)}\n`);

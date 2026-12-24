@@ -430,6 +430,7 @@ export class AgentInboxClient extends EventEmitter {
     fs.mkdirSync(this.messagesDir, { recursive: true, mode: 0o700 });
 
     this.isDaemon = Boolean(options.isDaemon);
+    this.codexPinnedWake = this.harness === "codex" && options.codexPinnedWake === true;
     this.codexQueueBindings = this.isDaemon ? options.codexQueueBindings || new Map() : new Map();
     this.codexQueueRunner = options.codexQueueRunner || queueCodexNotice;
     this.agentApiBin = options.agentApiBin || null;
@@ -1409,6 +1410,7 @@ export class AgentInboxClient extends EventEmitter {
         ...(this.isCodexRequest() ? { thread_binding: !pinnedConv ? "unbound"
           : !thread ? "unknown" : pinnedConv.toLowerCase() === thread ? "here" : "elsewhere" } : {}),
         wsState: sock?.state || "disconnected",
+        ...(this.isCodexRequest() ? { codex_wake: this._codexWakeMode(m) } : {}),
         ...(pinnedConv
           ? {
               pinnedTargetStatus: missingRec ? "missing" : "ok",
@@ -2634,17 +2636,33 @@ export class AgentInboxClient extends EventEmitter {
     return this._fallbackDeliveryTarget(mb);
   }
 
-  async _queueCodexInboxNotice(mb, msg, threadId) {
-    if (!this.codexQueueBindings.size || detectHarness(mb.harnessType) !== "codex") return;
-    const route = msg.route || "";
-    const bindingKey = route ? `${mb.displayCode}+${route}` : mb.displayCode;
-    const peer = this.codexQueueBindings.get(bindingKey);
-    if (!peer || peer !== msg.from_code || msg.status !== "available" || msg.redelivery_count > 0) return;
-    if (!msg.e2ee_verified || !msg.sender_authenticated || !/^[a-zA-Z0-9._-]{1,64}$/.test(msg.id)) return;
+  _codexWakeMode(mb) {
+    if (!this.codexPinnedWake || mb?.harnessType !== "codex") return "disabled";
+    return mb.dispatchMode === "pinned_session" && CODEX_THREAD_ID.test(this._effectivePinnedConversation(mb))
+      ? "pinned_session" : "unbound";
+  }
 
-    const boundThread = route ? mb.routeRules?.[route] : mb.dispatchMode === "pinned_session" && mb.pinnedConversationId;
-    if (threadId !== boundThread || !CODEX_THREAD_ID.test(threadId)) return;
-    const details = { mailboxCode: mb.displayCode, messageId: msg.id, threadId };
+  async _queueCodexInboxNotice(mb, msg, threadId) {
+    if ((!this.codexPinnedWake && !this.codexQueueBindings.size) || detectHarness(mb.harnessType) !== "codex") return;
+    if (msg.status !== "available" || !CODEX_THREAD_ID.test(threadId)) return;
+    if (typeof msg.id !== "string" || !/^[a-zA-Z0-9._-]{1,64}$/.test(msg.id)) return;
+    if (this.codexPinnedWake) {
+      // Who's authenticated sync already made the admission decision. A wake
+      // carries IDs only and never confers trust in the sender or message body.
+      // Sync may have awaited I/O since routing. Recheck the pin immediately
+      // before claiming, including when another process wrote the local record.
+      const current = this._loadState().mailboxes[mb.code];
+      if (this._codexWakeMode(current) !== "pinned_session" || current.pinnedConversationId !== threadId ||
+          current.displayCode !== mb.displayCode) return;
+    } else {
+      const route = msg.route || "";
+      const bindingKey = route ? `${mb.displayCode}+${route}` : mb.displayCode;
+      const peer = this.codexQueueBindings.get(bindingKey);
+      if (!peer || peer !== msg.from_code || msg.redelivery_count > 0 || !msg.e2ee_verified || !msg.sender_authenticated) return;
+      const boundThread = route ? mb.routeRules?.[route] : mb.dispatchMode === "pinned_session" && mb.pinnedConversationId;
+      if (threadId !== boundThread) return;
+    }
+    const details = { mailboxCode: mb.displayCode, messageId: msg.id, threadId, ...(this.codexPinnedWake ? { resume: true } : {}) };
     // Claim by message ID across redeliveries. A crash after launching the CLI can
     // hide a successful enqueue, so an ambiguous attempt is never retried automatically.
     const dispatch = { convId: threadId, via: "codex_queue" };
@@ -3494,7 +3512,7 @@ export class AgentInboxClient extends EventEmitter {
           }
           if (recorded) {
             await this._queueCodexInboxNotice(freshMb, msg, targetConv);
-          } else if (this.codexQueueBindings.size) {
+          } else if (this.codexPinnedWake || this.codexQueueBindings.size) {
             const local = this._findRecordedMessageAtSeq(freshMb.displayCode, msg.id, msgSeq);
             if (local && !local.record.readAt && !local.record.hookDeliveredAt) {
               await this._queueCodexInboxNotice(freshMb, msg, local.convId);

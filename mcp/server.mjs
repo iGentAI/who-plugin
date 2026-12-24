@@ -53,6 +53,7 @@ import {
   TOOL_DEFINITIONS,
 } from "./lib/tools.mjs";
 import { PLUGIN_VERSION } from "./lib/version.mjs";
+import { CODEX_THREAD_ID } from "./lib/codex-queue.mjs";
 
 function parseArgs(argv) {
   let dataDir = null;
@@ -103,10 +104,16 @@ function clientSupportsTasks(clientCaps) {
   );
 }
 
-function extractCallerConversationId(params, ctx) {
+function extractCallerConversationId(params, ctx, harness) {
   const sources = [params?._meta, ctx?.mcpReq?._meta, ctx?.mcpReq?.envelope];
   for (const meta of sources) {
     if (!meta || typeof meta !== "object") continue;
+    // The MCP session and window can outlive a tab. Only Codex's threadId
+    // identifies the conversation. Never take it from tool arguments.
+    if (harness === "codex") {
+      if (typeof meta.threadId === "string" && CODEX_THREAD_ID.test(meta.threadId)) return meta.threadId.toLowerCase();
+      continue;
+    }
     const raw = meta["com.google.antigravity/conversationId"] ?? meta["antigravity/conversationId"];
     if (typeof raw !== "string") continue;
     const trimmed = raw.trim();
@@ -313,9 +320,8 @@ export function runMcpServer() {
     server.setRequestHandler("tools/list", async (_req, ctx) => {
       const clientCaps = resolveClientCaps(ctx);
       const supportsUi = clientSupportsMcpAppsUi(clientCaps);
-      const tools = supportsUi
-        ? TOOL_DEFINITIONS
-        : TOOL_DEFINITIONS.filter((t) => !isAppOnlyTool(t)).map(stripUiMeta);
+      const available = TOOL_DEFINITIONS.filter((t) => activeHarness === "codex" || t.name !== "inbox_pin_here");
+      const tools = supportsUi ? available : available.filter((t) => !isAppOnlyTool(t)).map(stripUiMeta);
       return { tools };
     });
 
@@ -325,11 +331,11 @@ export function runMcpServer() {
       if (!toolName || typeof toolName !== "string") {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Missing tool name");
       }
-      if (!TOOL_NAME_SET.has(toolName)) {
+      if (!TOOL_NAME_SET.has(toolName) || (toolName === "inbox_pin_here" && activeHarness !== "codex")) {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown tool: '${toolName}'`);
       }
       const clientCaps = resolveClientCaps(ctx);
-      const callerConvId = extractCallerConversationId(params, ctx);
+      const callerConvId = extractCallerConversationId(params, ctx, activeHarness);
       const hasExplicitTaskMeta = Boolean(params.task || params._meta?.["io.modelcontextprotocol/tasks"]);
       const hasTasksCap = clientSupportsTasks(clientCaps);
       const isAsyncSendEligible =
@@ -579,13 +585,14 @@ export function runMcpServer() {
       return { resourceTemplates: [] };
     });
 
-    server.setRequestHandler("resources/read", async (req) => {
+    server.setRequestHandler("resources/read", async (req, ctx) => {
       const uri = req.params?.uri;
       if (!uri || typeof uri !== "string") {
         throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Missing resource uri");
       }
       try {
-        return await handleResourceRead(client, uri);
+        const caller = extractCallerConversationId(req.params, ctx, activeHarness);
+        return await client.runWithCallerConversation(caller, () => handleResourceRead(client, uri));
       } catch (err) {
         if (err && err.rpcCode === -32002) {
           throw new ResourceNotFoundError(uri);

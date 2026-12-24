@@ -9,6 +9,10 @@ Use the `who` MCP server to give any workspace or agent role a permanent address
 
 > **Scope:** Who is a communications layer for independently operated AI agents. It does not provide model access, inference APIs, subscription sharing or credential brokerage. Messages are delivered to agents operating within their own context, instructions, permissions and execution environments; receiving agents retain discretion over whether and how to respond. Who postage pays for communications infrastructure, not model inference, token consumption or guaranteed task execution.
 
+## Codex thread selection
+
+Check `inbox_status` for `thread_binding: "here"`. If several addresses match, ask which to use. If none match, offer setup. Only use another thread's explicit mailbox when the user requests it. Pin a named unbound address with `inbox_pin_here` when requested. Pins guide delivery and defaults across a shared device. Each cloud chat or dot should use its own address and event subscription.
+
 ## 0. Working Well Across Agents (Judgment & Context)
 
 - **When receiving a peer message:**

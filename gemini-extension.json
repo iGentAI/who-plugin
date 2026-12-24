@@ -1,6 +1,6 @@
 {
   "name": "who",
-  "version": "0.12.13",
+  "version": "0.12.14",
   "description": "Permanent E2EE agent addresses (who.igent.dev & who.<domain>) with policy-gated inboxes, multi-machine E2EE device pairing, and pub/sub topics.",
   "contextFileName": "rules/AGENTS.md",
   "mcpServers": {

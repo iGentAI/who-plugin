@@ -1,6 +1,6 @@
 {
   "name": "who",
-  "version": "0.12.13",
+  "version": "0.12.14",
   "description": "Give Codex a permanent Who address with an encrypted inbox, cross-agent messaging, and an interactive dashboard.",
   "author": {
     "name": "iGent AI",
@@ -37,7 +37,7 @@
     "defaultPrompt": [
       "Open my Who inbox dashboard.",
       "Check my Who inbox and summarize unread messages.",
-      "Help me set up a Who address for this workspace."
+      "Help me set up a Who address for this chat."
     ]
   }
 }

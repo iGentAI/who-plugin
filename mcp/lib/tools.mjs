@@ -81,6 +81,17 @@ export const RESOURCE_DEFINITIONS = [
 
 export const TOOL_DEFINITIONS = [
   {
+    name: "inbox_pin_here",
+    description: "Pin an existing unbound Who address to this Codex thread. Requires user intent. Never moves another thread's pin.",
+    inputSchema: {
+      type: "object",
+      properties: { mailbox_code: { type: "string" } },
+      required: ["mailbox_code"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: "inbox_dashboard",
     title: "Who",
     description:
@@ -138,7 +149,7 @@ export const TOOL_DEFINITIONS = [
           type: "string",
           enum: ["manual_triage", "pinned_session", "spawn_per_conversation", "competing_consumers"],
           description:
-            "How inbound messages route locally. Defaults to 'pinned_session' on Antigravity (linked to the calling conversation) or 'manual_triage' on CLI harnesses.",
+            "Omit to pin automatically on Codex with a thread ID or on Antigravity. Other CLI harnesses default to manual_triage.",
         },
         include_recovery_key: {
           type: "boolean",
@@ -1173,9 +1184,18 @@ export function compactTopicMessageForTool(msg) {
   };
 }
 
+function visibleMailboxes(client) {
+  const local = client.listLocalMailboxes();
+  if (!client.isCodexRequest?.()) return local;
+  if (clientRequiresExplicitIdentity(client)) return [];
+  if (client.project) return local.filter((mb) => mb.isActive);
+  return local.filter((mb) => mb.thread_binding === "here" || (mb.thread_binding === "unbound" && mb.isActive));
+}
+
 async function buildDashboardSnapshot(client, focusCode = null, taskTracker = null) {
   // The address this session uses (its project's, in Claude Code) first.
-  const localMailboxes = client.listLocalMailboxes().sort((a, b) => Number(Boolean(b.isActive)) - Number(Boolean(a.isActive)));
+  const localMailboxes = (focusCode ? client.listLocalMailboxes() : visibleMailboxes(client))
+    .sort((a, b) => Number(Boolean(b.isActive)) - Number(Boolean(a.isActive)));
   const detailed = [];
   for (const mb of localMailboxes) {
     if (focusCode && mb.code !== String(focusCode).toLowerCase().replace(/^a-/, "")) continue;
@@ -1199,6 +1219,7 @@ async function buildDashboardSnapshot(client, focusCode = null, taskTracker = nu
         owner: info.remote.verified_owner || null,
         orgs: info.remote.verified_orgs || [],
         ws_state: mb.wsState,
+        thread_binding: mb.thread_binding,
         dispatch_mode: mb.dispatchMode,
         pinned_conversation_id: mb.pinnedConversationId || null,
         pinned_target_status: mb.pinnedTargetStatus || null,
@@ -1232,6 +1253,7 @@ async function buildDashboardSnapshot(client, focusCode = null, taskTracker = nu
         name: mb.name,
         owner: mb.ownerHandle,
         ws_state: mb.wsState,
+        thread_binding: mb.thread_binding,
         dispatch_mode: mb.dispatchMode,
         pinned_conversation_id: mb.pinnedConversationId || null,
         pinned_target_status: mb.pinnedTargetStatus || null,
@@ -1251,7 +1273,15 @@ async function buildDashboardSnapshot(client, focusCode = null, taskTracker = nu
     plugin_version: client.pluginVersion || PLUGIN_VERSION,
     ...(pluginUpdate?.outdated ? { plugin_update: pluginUpdate } : {}),
     mailboxes: detailed,
-    tasks: taskTracker ? taskTracker.listTasks() : [],
+    ...(focusCode ? { focus_code: focusCode } : {}),
+    ...(client.isCodexRequest?.() ? { thread_scoped: true } : {}),
+    ...(client.hasCodexThread?.() && !focusCode && !detailed.length && !client.project ? {
+      pin_candidates: client.listLocalMailboxes()
+        .filter((mb) => mb.thread_binding === "unbound" && !mb.pinnedConversationId && !mb.profile &&
+          (!mb.dispatchMode || mb.dispatchMode === "manual_triage"))
+        .map((mb) => ({ code: mb.displayCode, name: mb.name })),
+    } : {}),
+    tasks: taskTracker && !client.isCodexRequest?.() ? taskTracker.listTasks() : [],
     generated_at: new Date().toISOString(),
   };
 }
@@ -1292,7 +1322,7 @@ export async function handleResourceRead(client, uri) {
     const targetStatus = uri === "who://quarantine" ? "quarantined" : "available";
     const targetMailboxes = clientRequiresExplicitIdentity(client)
       ? [client.getLocalMailbox(null)]
-      : client.listLocalMailboxes();
+      : visibleMailboxes(client);
     const items = [];
     for (const mb of targetMailboxes) {
       try {
@@ -1316,7 +1346,7 @@ export async function handleResourceRead(client, uri) {
   if (uri === "who://topics") {
     const targetMailboxes = clientRequiresExplicitIdentity(client)
       ? [client.getLocalMailbox(null)]
-      : client.listLocalMailboxes();
+      : visibleMailboxes(client);
     const items = [];
     for (const mb of targetMailboxes) {
       try {
@@ -1363,16 +1393,21 @@ async function handleToolCallInner(client, name, rawArgs, { emitProgress, taskTr
   }
 
   switch (name) {
+    case "inbox_pin_here": {
+      const mb = client.pinHere(args.mailbox_code);
+      return { content: [{ type: "text", text: JSON.stringify({ mailbox_code: mb.displayCode, thread_binding: "here" }) }] };
+    }
     case "inbox_dashboard":
     case "inbox_app_snapshot": {
       let focusCode = args.mailbox_code || null;
-      if (clientRequiresExplicitIdentity(client) && !focusCode) {
+      if (clientRequiresExplicitIdentity(client) && !focusCode && !client.isCodexRequest?.()) {
         focusCode = client.getLocalMailbox(null).displayCode;
       }
       const snapshot = await buildDashboardSnapshot(client, focusCode, taskTracker);
       const summaryLines =
         snapshot.mailboxes.length === 0
-          ? ["No Who mailboxes configured yet. Call inbox_init_mailbox to mint one."]
+          ? [snapshot.thread_scoped ? "No inbox selected for this Codex thread. Check inbox_status before creating or pinning one."
+            : "No Who mailboxes configured yet. Call inbox_init_mailbox to mint one."]
           : snapshot.mailboxes.map(
               (m) =>
                 `- ${m.name} (${m.code}): ${m.url} | owner=${m.owner || "unclaimed"} | ws=${m.ws_state} | msgs=${m.messages.length}`,
@@ -1452,6 +1487,7 @@ async function handleToolCallInner(client, name, rawArgs, { emitProgress, taskTr
                 version,
                 baseUrl: client.baseUrl,
                 harness: client.harness || detectHarness(),
+                ...(client.isCodexRequest?.() ? { thread_available: client.hasCodexThread() } : {}),
                 dataDir: client.dataDir,
                 explicit_identity_required: clientRequiresExplicitIdentity(client),
                 ...(update?.outdated ? { update } : {}),

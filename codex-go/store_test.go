@@ -8,6 +8,36 @@ import (
 	who "github.com/iGentAI/who-sdk/go"
 )
 
+func TestRegistrationPinsOnlyNewAddress(t *testing.T) {
+	store, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const a = "01912345-0000-7000-8000-000000000001"
+	const b = "01912345-0000-7000-8000-000000000002"
+	client, err := who.NewClient(who.ClientOptions{Store: store, Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	box := inbox{client: client}
+	for _, tc := range []struct{ code, thread string }{{"inbox001", a}, {"inbox002", b}, {"inbox003", b}} {
+		var scoped who.StateUpdater = &registrationStore{store, tc.thread}
+		if _, err := scoped.UpdateState(func(state *who.StoreState) bool {
+			state.Mailboxes[tc.code] = who.LocalMailbox{Code: tc.code, DispatchMode: "pinned_session"}
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for thread, want := range map[string]string{a: "inbox001", b: "", "": ""} {
+		view, err := box.view(thread)
+		if err != nil || view.selected != want {
+			t.Fatalf("thread %q selected %q, want %q (%v)", thread, view.selected, want, err)
+		}
+	}
+}
+
 func TestStoreRetainsManualRoutingWhenAddingGoPeerPin(t *testing.T) {
 	store, err := openStore(t.TempDir())
 	if err != nil {

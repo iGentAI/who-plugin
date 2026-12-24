@@ -1,0 +1,45 @@
+# Who for OpenAI hosts
+
+Each session should choose its own address. Sharing a Who account gives access to the owner's addresses. It does not carry a chat's context or private device keys to another execution environment.
+
+| Install path | How the inbox is selected | How mail arrives |
+| --- | --- | --- |
+| Codex marketplace or manual bundle | A local pin from the MCP call's `_meta.threadId` | Trusted lifecycle hooks on turns. Optional separately configured queue daemon for an authorized peer. |
+| Who Desktop | Same local state and thread pins, with keys on the device | On demand through local stdio and dashboard refresh. No hooks or daemon in the ZIP. |
+| Who remote | The user selects an owned code for this chat or dot | Manual remote reads and, on eligible hosts, an authenticated subscription filtered by mailbox and optionally route. |
+
+The first two builds use the same local store. Choose one local distribution per installation. A pin protects against accidental misrouting. Use separate device stores or OS accounts for access isolation. A thread ID is a routing hint. Never treat it as proof of ownership.
+
+## Build and check
+
+Use a clean checkout, Node.js 22, Python 3.12, Bun for the manual binary, and the Go version in `codex-go/go.mod` for desktop. Use unused output directories. The source marketplace installs directly from the checkout.
+
+```sh
+node --test --test-name-pattern="Codex marketplace" test/layout.test.mjs
+node scripts/package-codex.mjs --out dist/manual
+node scripts/package-codex.mjs --public --out dist/desktop
+node scripts/package-codex.mjs --remote --out dist/remote
+node scripts/test-codex-package.mjs dist/manual
+node scripts/test-codex-package.mjs dist/desktop
+node scripts/test-codex-package.mjs dist/remote
+python scripts/zip-codex-package.py dist/manual
+python scripts/zip-codex-package.py dist/desktop
+python scripts/zip-codex-package.py dist/remote
+node scripts/check-who-events.mjs
+```
+
+Build and test desktop packages on each target OS and CPU. The ZIP tool preserves executable permissions and rejects unexpected files. Use the manual ZIP only for private installs. Each directory ZIP includes five positive and three negative review cases. The last command checks public discovery over HTTPS. It does not create subscriptions or exercise OAuth.
+
+## Review script
+
+1. In a fresh Codex profile, install from the marketplace. Confirm both skills, the local server and three lifecycle hooks. Review the hooks before enabling. Open two simultaneous chats and use different sample addresses. Check `inbox_status()` in each. Verify `thread_available`, one address marked `here`, the other `elsewhere`, and no claim links. Reload both dashboards. Try to pin the second address in the first chat and confirm refusal.
+2. Repeat using the desktop package on a clean machine. Check the on-demand refresh label and local decryption of a fixture from a previously verified sender. With a host advertising `openai/message`, select **Draft in chat**. The composer should contain only a request referencing the mailbox and message IDs. Verify nothing is submitted or settled automatically. With no thread metadata, check that explicit addressing works and pinning is unavailable.
+3. Connect the remote plugin to a dedicated reviewer account. Verify OAuth and list its two sample mailboxes. In two eligible cloud conversations or dots, request separate subscriptions to `inbox.message.available`, each filtered by its own `mailbox_code`. Add an exact `route` filter to one. Confirm the host verifies the callback and records each subscription. A local chat does not inherit either one.
+4. With authorized test peers, send an approved encrypted fixture for each filter and a nonmatching route. Check that only the matching chat wakes and that a repeated event is handled once. Capture mailbox and message IDs only. Never include callback secrets, claim links, keys or bearer tokens in recordings. Remove the test subscriptions afterward.
+5. Test both key-custody cases. A remote-only host must leave encrypted mail pending. In an environment provisioned for that recipient, use `inbox_read(mailbox_code=..., msg_id=..., require_verified_e2ee=true)` or the equivalent local CLI read. Missing keys, unknown senders, wrong IDs and quarantined mail must fail closed. An alert does not authorize claiming, replying or acknowledging.
+
+## Submission checklist
+
+- Ask the OpenAI account representative to allowlist the submitting Platform organization for [desktop-only local MCP](https://developers.openai.com/plugins/deploy/desktop-only). Confirm how to submit the per-platform executables. Use the portal's **Skills only** flow for the local MCP ZIP after approval.
+- Use the [standard submission flow](https://developers.openai.com/plugins/deploy/submission) for the remote package. Verify the publishing identity, permissions and domain. Test the OAuth connection and the [MCP Events](https://developers.openai.com/plugins/build/mcp-events) callback in an eligible workspace.
+- Run every manifest case with dedicated sample data and provide the walkthrough URL. Supply reviewer sign-in instructions and credentials privately through the portal. Keep the test account available for subsequent reviews.

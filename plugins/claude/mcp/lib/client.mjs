@@ -789,14 +789,34 @@ export class AgentInboxClient extends EventEmitter {
   /** Runs a tool/RPC callback with a per-request caller conversation ID (race-free across concurrent tabs). */
   runWithCallerConversation(callerConvId, fn) {
     const clean = typeof callerConvId === "string" ? callerConvId.trim() : "";
+    if (this.harness === "codex") {
+      const thread = CODEX_THREAD_ID.test(clean) ? clean.toLowerCase() : null;
+      return this._callScope.run({ codex: true, callerConvId: thread }, fn);
+    }
     if (!clean || !CALLER_CONV_ID_RE.test(clean)) return fn();
     return this._callScope.run({ callerConvId: clean }, fn);
   }
 
   _currentCallerConversationId() {
     const conv = this._callScope?.getStore()?.callerConvId || null;
+    if (this.isCodexRequest()) return conv;
     if (conv && !this._isConversationEnded(conv)) return conv;
     return null;
+  }
+
+  isCodexRequest() {
+    return Boolean(this._callScope?.getStore()?.codex);
+  }
+
+  hasCodexThread() {
+    return this.isCodexRequest() && Boolean(this._currentCallerConversationId());
+  }
+
+  pinHere(code) {
+    const thread = this._currentCallerConversationId();
+    if (!this.isCodexRequest() || !thread) throw new Error("Codex did not provide a valid threadId.");
+    if (typeof code !== "string" || !code.trim()) throw new Error("Specify mailbox_code to pin.");
+    return this.setLocalRouting(code, { pinnedConversationId: thread, protectExistingPin: true });
   }
 
   _loadMissingPinnedTargets() {
@@ -868,6 +888,7 @@ export class AgentInboxClient extends EventEmitter {
     if (explicitId && String(explicitId).trim()) return String(explicitId).trim();
     const scopedConv = this._currentCallerConversationId();
     if (scopedConv) return scopedConv;
+    if (this.isCodexRequest() && !this.project) return "default";
     if (this.project) {
       // This project's most recent live session, else its bucket. Never a session from another project.
       const activity = this._projectActivity(this.project.key);
@@ -946,6 +967,12 @@ export class AgentInboxClient extends EventEmitter {
     const scopedConv =
       (typeof callerConvId === "string" && callerConvId.trim() ? callerConvId.trim() : null) ||
       this._currentCallerConversationId();
+    if (this.isCodexRequest() && (!explicitMode || explicitMode === "pinned_session")) {
+      if (scopedConv && (!this.project || explicitMode)) {
+        return { dispatchMode: "pinned_session", pinnedConversationId: scopedConv };
+      }
+      if (explicitMode) throw new Error("Codex did not provide a valid threadId. Specify pinned_conversation_id.");
+    }
     if (!explicitMode && detectHarness(harnessType) === "antigravity") {
       if (scopedConv && ANTIGRAVITY_CONV_ID_RE.test(scopedConv) && !this._isConversationEnded(scopedConv)) {
         return {
@@ -995,6 +1022,17 @@ export class AgentInboxClient extends EventEmitter {
    * default is pinned to a *different* live session.
    */
   _resolveDefaultMailbox(st, project = this.project, explicitCallerConv = null) {
+    if (this.isCodexRequest() && !project) {
+      const thread = this._currentCallerConversationId();
+      const mailboxes = Object.values(st.mailboxes);
+      const matches = mailboxes.filter((mb) => thread && this._effectivePinnedConversation(mb)?.toLowerCase() === thread);
+      if (matches.length === 1) return { code: matches[0].code, source: "pinned_session" };
+      if (thread || mailboxes.some((mb) => mb.pinnedConversationId)) {
+        return { code: null, source: "explicit_codex_mailbox" };
+      }
+      // Older hosts without metadata can still use one unpinned address.
+      return { code: st.defaultCode || null, source: "machine_default" };
+    }
     if (project) {
       const bound = this._projectMailboxCode(st, project.key);
       if (bound) return { code: bound, source: "project" };
@@ -1152,11 +1190,9 @@ export class AgentInboxClient extends EventEmitter {
           hint: "Explicit profile or mailbox_code is required for this store; no default mailbox is selected automatically.",
         };
       }
-      return {
-        project: null,
-        mailbox: summarize(st.defaultCode ? st.mailboxes[st.defaultCode] : null),
-        source: st.defaultCode ? "machine_default" : "none",
-      };
+      const resolved = this.isCodexRequest() ? this._resolveDefaultMailbox(st, null)
+        : { code: st.defaultCode, source: st.defaultCode ? "machine_default" : "none" };
+      return { project: null, mailbox: summarize(resolved.code ? st.mailboxes[resolved.code] : null), source: resolved.source };
     }
     const rawResolved = this._resolveDefaultMailbox(st, ctx);
     const resolved =
@@ -1344,6 +1380,7 @@ export class AgentInboxClient extends EventEmitter {
   listLocalMailboxes() {
     const st = this._loadState();
     const active = this.effectiveRequiresExplicitIdentity(st) ? null : this._resolveDefaultMailbox(st).code;
+    const thread = this.isCodexRequest() ? this._currentCallerConversationId() : null;
     return Object.values(st.mailboxes).map((m) => {
       const sock = this.sockets.get(m.code);
       const pinnedConv = this._effectivePinnedConversation(m);
@@ -1354,6 +1391,8 @@ export class AgentInboxClient extends EventEmitter {
         isDefault: st.defaultCode === m.code,
         ...(this.project ? { isProjectMailbox: mailboxProjectKeys(m).includes(this.project.key) } : {}),
         isActive: active === m.code,
+        ...(this.isCodexRequest() ? { thread_binding: !pinnedConv ? "unbound"
+          : !thread ? "unknown" : pinnedConv.toLowerCase() === thread ? "here" : "elsewhere" } : {}),
         wsState: sock?.state || "disconnected",
         ...(pinnedConv
           ? {
@@ -1408,6 +1447,9 @@ export class AgentInboxClient extends EventEmitter {
       : this._resolveDefaultMailbox(st, this.project, callerConvId);
     const bare = resolved.code;
     if (!bare || !Object.hasOwn(st.mailboxes, bare)) {
+      if (resolved.source === "explicit_codex_mailbox") {
+        throw new Error("No unique Who address for this Codex thread. Use inbox_status and specify mailbox_code or from_code.");
+      }
       if (!codeOrNull && resolved.source === "pinned_elsewhere") {
         const codes = Object.values(st.mailboxes)
           .map((m) => m.displayCode || `a-${m.code}`)
@@ -3515,7 +3557,7 @@ export class AgentInboxClient extends EventEmitter {
     classifyE2ee = false, requireVerifiedE2ee = false, onlyNew = false,
   } = {}) {
     if ((msgId !== undefined && (typeof msgId !== "string" || !/^m-[a-z0-9_-]+$/i.test(msgId) || msgId.length > 128)) ||
-        (requireVerifiedE2ee && (!code || !msgId))) {
+        (requireVerifiedE2ee && (typeof code !== "string" || !code.trim() || !msgId))) {
       throw new Error("An exact verified E2EE read requires a mailbox_code and a valid msg_id.");
     }
     const mb = this.getLocalMailbox(code);
@@ -4242,7 +4284,7 @@ export class AgentInboxClient extends EventEmitter {
     if (code && String(code).trim()) {
       return this.getLocalMailbox(code);
     }
-    if (this.defaultProfile || this.effectiveRequiresExplicitIdentity()) {
+    if (this.isCodexRequest() || this.defaultProfile || this.effectiveRequiresExplicitIdentity()) {
       return this.getLocalMailbox(null);
     }
     const found = this._findLocalMessageById(msgId, null);
@@ -4330,7 +4372,7 @@ export class AgentInboxClient extends EventEmitter {
           if (rec?.message?.id !== msgId) continue;
           const bareCode = String(rec.mailboxCode || "").replace(/^a-/, "");
           if (preferredCode && bareCode !== preferredCode.replace(/^a-/, "")) {
-            if (!fallback && !this.effectiveRequiresExplicitIdentity()) {
+            if (!fallback && !this.isCodexRequest() && !this.effectiveRequiresExplicitIdentity()) {
               fallback = { mailboxCode: bareCode, message: rec.message };
             }
             continue;
@@ -4347,7 +4389,7 @@ export class AgentInboxClient extends EventEmitter {
   async _resolveReceivedMessage(msgId, preferredCode = null) {
     const effectivePreferred =
       preferredCode ||
-      (this.defaultProfile || this.effectiveRequiresExplicitIdentity() ? this.getLocalMailbox(null).code : null);
+      (this.isCodexRequest() || this.defaultProfile || this.effectiveRequiresExplicitIdentity() ? this.getLocalMailbox(null).code : null);
     const localHit = this._findLocalMessageById(msgId, effectivePreferred);
     if (localHit) return localHit;
 
@@ -4399,7 +4441,7 @@ export class AgentInboxClient extends EventEmitter {
       resolvedTo = null;
     }
     let resolvedFromCode = fromCode || null;
-    if (this.effectiveRequiresExplicitIdentity() || this.defaultProfile) {
+    if (this.isCodexRequest() || this.effectiveRequiresExplicitIdentity() || this.defaultProfile) {
       resolvedFromCode = this.getLocalMailbox(resolvedFromCode).displayCode;
     }
     let resolvedConvId = conversationId || null;
@@ -5633,7 +5675,7 @@ export class AgentInboxClient extends EventEmitter {
     return json;
   }
 
-  setLocalRouting(code, { dispatchMode, pinnedConversationId, routeRules, e2eeAiClassify, setProfile } = {}) {
+  setLocalRouting(code, { dispatchMode, pinnedConversationId, routeRules, e2eeAiClassify, setProfile, protectExistingPin } = {}) {
     const resolvedTarget = this.getLocalMailbox(code);
     const normProfile =
       setProfile === undefined
@@ -5646,6 +5688,9 @@ export class AgentInboxClient extends EventEmitter {
       const bare = resolvedTarget.code;
       if (!bare || !Object.hasOwn(st.mailboxes, bare)) throw new Error(`Local mailbox '${code}' not found.`);
       const mb = st.mailboxes[bare];
+      if (protectExistingPin && mb.pinnedConversationId && mb.pinnedConversationId.toLowerCase() !== pinnedConversationId) {
+        throw new Error("This Who address is already pinned to another session.");
+      }
       if (normProfile !== undefined) {
         if (normProfile) {
           const conflict = this._findMailboxByProfile(st, normProfile);
@@ -5675,7 +5720,7 @@ export class AgentInboxClient extends EventEmitter {
           }
         }
       } else if (explicitMode === "pinned_session" && !mb.pinnedConversationId) {
-        const activeConv = this._currentCallerConversationId() || this._machineActiveConversationId();
+        const activeConv = this._currentCallerConversationId() || (!this.isCodexRequest() && this._machineActiveConversationId());
         if (activeConv && activeConv !== "default") {
           mb.pinnedConversationId = activeConv;
         } else {

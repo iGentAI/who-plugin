@@ -34,4 +34,4 @@ All Bots on a Grok Bot account share one Linux cloud computer, filesystem, and s
 
 ## Troubleshooting
 
-If the Who tools are missing, check that the MCP server started. A packaged Codex install includes the Who executable for your operating system and CPU. A source checkout requires Node.js 20 or newer on the app's PATH. If mail only appears when you call `inbox_read`, check that Codex loaded and trusted Who's JavaScript hooks in `/hooks`.
+If the Who tools are missing, check that the MCP server started. A packaged Codex install includes the Who executable for your operating system and CPU. A source checkout requires Node.js 20 or newer on the app's PATH. For automatic delivery in marketplace, manual and checkout installs, check that Codex loaded and trusted Who's `UserPromptSubmit` and `Stop` MCP hooks in `/hooks`. Queued mail arrives on the first prompt. Who Desktop uses on-demand refresh.

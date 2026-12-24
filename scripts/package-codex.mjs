@@ -281,17 +281,7 @@ try {
         "The package includes the local Who executable.",
       );
       openaiExt.hooks = "./hooks/codex-hooks.json";
-      const hooks = read("hooks/codex-hooks.json");
-      for (const groups of Object.values(hooks.hooks)) {
-        for (const group of groups) {
-          for (const hook of group.hooks) {
-            if (hook.type !== "command") continue;
-            hook.command = '"${PLUGIN_ROOT}/bin/who-mcp" hook --harness=codex';
-            hook.commandWindows = "& (Join-Path $env:PLUGIN_ROOT 'bin/who-mcp.exe') hook --harness=codex";
-          }
-        }
-      }
-      writeJson("hooks/codex-hooks.json", hooks);
+      copy("hooks/codex-hooks.json");
     }
 
     mcpConfig = {

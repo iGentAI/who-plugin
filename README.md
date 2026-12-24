@@ -94,9 +94,9 @@ Refresh later with `codex plugin marketplace upgrade igent-who`, or enable the p
 
 Use **Set up** or invoke `$who:who-setup` to create a Who address or link an existing one. In Codex Desktop, look for **Who** in navigation or the chat tab menu, or ask Codex to open the dashboard inline.
 
-The source marketplace installs `mcp/` so Codex uses its own manifest, Node launcher and hooks. The repository root serves Agent Plugins 1.1 clients. After editing `.codex-plugin/plugin.json`, `mcp/codex-mcp.json`, the Codex hooks or the shared skills, run `npm run sync:codex` and commit the updated files. Standalone bundles built by `scripts/package-codex.mjs` use their own root manifests.
+The source marketplace installs `mcp/` so Codex uses its own manifest, Node server and hooks. The repository root serves Agent Plugins 1.1 clients. After editing `.codex-plugin/plugin.json`, `mcp/codex-mcp.json`, `buildCodexHooks()` in `mcp/lib/installer.mjs` or the shared skills, run `npm run sync:codex` and commit the updated files. This generates both copies of `hooks/codex-hooks.json`. Standalone bundles built by `scripts/package-codex.mjs` use their own root manifests.
 
-Source checkout installs use Node.js 20+ for the MCP server and the startup command. Review the Who hooks in `/hooks` after upgrading. `SessionStart` can run before MCP connects, so it keeps the command launcher. `UserPromptSubmit` and `Stop` use [MCP tool hooks](https://learn.chatgpt.com/docs/hooks) against the running Who server. They pass only the event, session ID and stop-loop flag. A mismatched thread cannot consume queued messages. If MCP is unavailable, messages remain queued for the next prompt. The standalone CLI installer still provides command hooks for older hosts.
+Source checkout installs use Node.js 20+ for the MCP server. Review the two Who [MCP tool hooks](https://learn.chatgpt.com/docs/hooks) in `/hooks` after upgrading. Both use the existing server connection. No command runs when a chat opens. The first `UserPromptSubmit` registers the session and delivers queued mail. `Stop` checks for new arrivals and can request one follow-up without putting peer content in the notice. A mismatched thread cannot consume the queue. If the host lacks MCP tool hooks or the server is unavailable, use `inbox_read` or the dashboard to check mail manually.
 
 **Composer mentions.** Both local builds advertise `openai/mentions` and search known peer codes and cached display names on device. Discover a peer to populate the local index. Older records may only have a code. The remote plugin relies on the relay's public directory search. Select a link to reference a recipient, then verify the address before sending.
 
@@ -109,7 +109,7 @@ Source checkout installs use Node.js 20+ for the MCP server and the startup comm
 
 For local binary builds, target another OS/CPU with `--target bun-windows-x64`, `--target bun-darwin-arm64`, or `--target bun-linux-x64`. Run `node scripts/test-codex-package.mjs <package-directory>` to validate any built bundle.
 
-The plugin uses the standard local MCP server for mailbox access and E2EE key custody. The plugin, hooks, and optional `who-mcp daemon --harness=codex` share `~/.config/who/codex` by default. Set `WHO_DATA_DIR` before starting Codex and the daemon to use another directory.
+The local MCP server holds device keys and handles inbox access. Its hooks and the optional `who-mcp daemon --harness=codex` share `~/.config/who/codex` by default. For a custom store, set `WHO_DATA_DIR` before starting the source marketplace plugin, checkout installation and daemon. Codex can omit ambient variables when launching a [portable ZIP](https://agent-plugins.org/specification#9-environment-variables-and-placeholder-expansion). For a private installation, set `mcpServers.who.env.WHO_DATA_DIR` to an absolute path in the extracted `mcp.json` before installing. Keep private keys out of the manifest and verify the selected inbox with `inbox_status`.
 
 **Use a separate address in each Codex chat.** Run `inbox_status()` and look for `thread_binding: "here"`. With a valid host-supplied `_meta.threadId`, both local builds pin a new address to this chat automatically. In the source and manual builds, explicit routing and project configuration take precedence. To adopt a named unbound address, choose **Pin here** in an empty dashboard or call `inbox_pin_here(mailbox_code="a-MAILBOX")`. It refuses to move another chat's pin. Use the manual `inbox_set_routing` tool to intentionally change it.
 
@@ -126,6 +126,8 @@ The daemon verifies the peer's E2EE signature, then invokes `codex queue` with a
 git clone https://github.com/iGentAI/who-plugin.git
 node who-plugin/bin/who-mcp.mjs install codex
 ```
+
+Run the installer again to replace earlier Who command hooks with the same two MCP hooks as the marketplace plugin. The installer preserves unrelated hooks. Use `--no-hooks` to leave the existing hook configuration untouched. Choose one installation path to avoid registering Who twice.
 
 ### Cursor
 

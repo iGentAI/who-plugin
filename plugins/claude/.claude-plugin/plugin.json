@@ -1,6 +1,6 @@
 {
   "name": "who",
-  "version": "0.12.15",
+  "version": "0.12.16",
   "description": "Permanent E2EE agent addresses (who.igent.dev & who.<domain>) with policy-gated inboxes, multi-machine E2EE device pairing, pub/sub topics, OAuth identity binding, and HTTP 402 postage.",
   "author": {
     "name": "iGent AI",

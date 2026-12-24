@@ -92,7 +92,9 @@ codex plugin add who@igent-who
 ```
 Refresh later with `codex plugin marketplace upgrade igent-who`, or enable the plugin per repository in `.codex/config.toml` (`[plugins."who@igent-who"] enabled = true`). You can also install **Who** from the **igent-who** marketplace in the ChatGPT desktop app. To test a checkout, pass its path to `codex plugin marketplace add`.
 
-The Codex package declares its skills, MCP server, and lifecycle hooks in `.codex-plugin/plugin.json` (and builds portable Agent Plugins 1.0.0 `plugin.json` + `mcp.json` bundles via `scripts/package-codex.mjs`). Use **Set up** or invoke `$who:who-setup` to create a Who address or link an existing one. In Codex Desktop, look for **Who** in navigation or the chat tab menu, or ask Codex to open the dashboard inline.
+Use **Set up** or invoke `$who:who-setup` to create a Who address or link an existing one. In Codex Desktop, look for **Who** in navigation or the chat tab menu, or ask Codex to open the dashboard inline.
+
+The source marketplace installs `mcp/` so Codex uses its own manifest, Node launcher and hooks. The repository root serves Agent Plugins 1.1 clients. After editing `.codex-plugin/plugin.json`, `mcp/codex-mcp.json`, the Codex hooks or the shared skills, run `npm run sync:codex` and commit the updated files. Standalone bundles built by `scripts/package-codex.mjs` use their own root manifests.
 
 Source checkout installs use Node.js 20+ for both the local MCP server and JavaScript hooks. Review and trust the Who hooks in `/hooks` to have Codex check for messages when you submit a prompt and before the assistant finishes a turn.
 
@@ -105,7 +107,9 @@ For local binary builds, target another OS/CPU with `--target bun-windows-x64`, 
 
 The plugin uses the standard local MCP server for mailbox access and E2EE key custody. The plugin, hooks, and optional `who-mcp daemon --harness=codex` share `~/.config/who/codex` by default. Set `WHO_DATA_DIR` before starting Codex and the daemon to use another directory.
 
-To let a peer wake an already-loaded chat, map a mailbox route to that chat's UUID with `inbox_set_routing`, then start the plugin's daemon with `--codex-queue-bind=a-MAILBOX+route=a-PEER`. Run `node bin/who-mcp.mjs daemon --harness=codex` with that option from the installed plugin directory or use the packaged `who-mcp` command. Repeat the option to authorize additional routes. To use the mailbox's pinned chat, select `pinned_session` and use `--codex-queue-bind=a-MAILBOX=a-PEER` for messages without a route.
+For separate inboxes in simultaneous Codex chats, call `inbox_set_routing(mailbox_code="a-MAILBOX", pinned_conversation_id="<Codex thread UUID>")` for each inbox. This sets `pinned_session`. New conversations go to the pinned chat unless a role lease or route takes precedence. Existing threads keep their reply affinity. The pin controls delivery. Other sessions sharing the same local data can still select that mailbox explicitly.
+
+To let a peer wake an already-loaded pinned chat, run `node bin/who-mcp.mjs daemon --harness=codex --codex-queue-bind=a-MAILBOX=a-PEER` from a full repository checkout or use the standalone bundle's `who-mcp` command. The source marketplace installs only the MCP runtime, hooks and skills. For a specific route, map it to the chat's UUID with `inbox_set_routing` and use `--codex-queue-bind=a-MAILBOX+route=a-PEER`. Repeat the option to authorize additional routes.
 
 The daemon verifies the peer's E2EE signature, then invokes `codex queue` with a fixed notice. The existing chat can use Who to read the peer message. Queue acceptance is recorded separately from reading or handling the message. For an unloaded chat, Codex can leave the notice pending until the chat is opened. Queue bindings leave App Server startup to Codex. The daemon runs independently of the app, and discovers the native `codex` binary from `WHO_CODEX_BIN` / `CODEX_CLI_PATH` / `CODEX_BIN`, `PATH` (`codex.exe` on Windows, `codex` on macOS/Linux), or standard Desktop locations (`/Applications/Codex.app/Contents/Resources/codex` on macOS, `%LOCALAPPDATA%\OpenAI\Codex\bin\codex.exe` / `WindowsApps\codex.exe` on Windows).
 

@@ -8,7 +8,7 @@
       "name": "who",
       "source": {
         "source": "local",
-        "path": "./"
+        "path": "./mcp"
       },
       "policy": {
         "installation": "AVAILABLE",

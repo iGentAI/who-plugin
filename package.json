@@ -46,6 +46,7 @@
     "build:mcp-sdk": "node scripts/build-mcp-sdk.mjs",
     "build:mcp-app": "node scripts/build-mcp-app.mjs",
     "build:codex": "bun scripts/package-codex.mjs",
+    "sync:codex": "node scripts/sync-codex-plugin.mjs",
     "sync:claude": "node scripts/sync-claude-plugin.mjs",
     "test": "node scripts/sync-claude-plugin.mjs --check && node --test test/layout.test.mjs test/plugin.test.mjs test/projects.test.mjs test/hook-parity.test.mjs test/channel.test.mjs test/monitor.test.mjs test/waiter.test.mjs test/mcp-events.test.mjs test/runtime.test.mjs test/tunnel.test.mjs",
     "test:bun": "bun scripts/sync-claude-plugin.mjs --check && bun test --timeout 120000 ./test/layout.test.mjs ./test/plugin.test.mjs ./test/projects.test.mjs ./test/hook-parity.test.mjs ./test/channel.test.mjs ./test/monitor.test.mjs ./test/waiter.test.mjs ./test/mcp-events.test.mjs ./test/runtime.test.mjs ./test/tunnel.test.mjs"

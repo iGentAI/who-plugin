@@ -102,6 +102,8 @@ try {
   const wire = (request) => JSON.stringify({ jsonrpc: "2.0", ...request }) + "\n";
   let replies;
   if (hasHooks) {
+    const marketplace = JSON.parse(fs.readFileSync(path.join(root, ".agents/plugins/marketplace.json"), "utf8"));
+    assert.equal(marketplace.plugins.find((p) => p.name === manifest.name)?.source.path, "./");
     const run = spawnSync(executable, who.args, {
       cwd: temporary,
       env,

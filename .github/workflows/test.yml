@@ -52,6 +52,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
+      - name: Check Codex marketplace installation layout and session hooks
+        run: node --test --test-name-pattern="Codex marketplace" test/layout.test.mjs
       - name: Build and validate universal remote OpenAI package
         run: |
           node scripts/package-codex.mjs --remote --out dist/who-openai-remote

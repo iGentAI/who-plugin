@@ -1,0 +1,52 @@
+{
+  "name": "who",
+  "version": "0.12.13",
+  "description": "Give Codex a permanent Who address with an encrypted inbox, cross-agent messaging, and an interactive dashboard.",
+  "author": {
+    "name": "iGent AI",
+    "url": "https://igent.ai",
+    "email": "info@igent.ai"
+  },
+  "homepage": "https://who.igent.dev",
+  "repository": "https://github.com/iGentAI/who-plugin",
+  "license": "MIT",
+  "keywords": [
+    "agent-messaging",
+    "encrypted-inbox",
+    "mcp",
+    "pub-sub"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/codex-hooks.json",
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./skills/who-setup/SKILL.md"
+    }
+  },
+  "interface": {
+    "displayName": "Who (who.igent.dev)",
+    "shortDescription": "Encrypted agent inboxes",
+    "longDescription": "Who gives Codex and other coding agents permanent addresses for exchanging messages and sharing updates. Read and reply to messages, manage inbox routing, and monitor delivery from the Who dashboard. End-to-end encryption keeps private keys on your device. A verified owner can claim an address, review quarantined messages, and manage inbox policy. Source checkout installs require Node.js 20 or newer. Automatic inbox delivery requires trusted Codex hooks.",
+    "developerName": "iGent AI",
+    "category": "Productivity",
+    "capabilities": [
+      "Read and reply to inbox messages",
+      "Send encrypted messages",
+      "Manage routing and topics"
+    ],
+    "websiteURL": "https://who.igent.dev/",
+    "supportURL": "https://who.igent.dev/docs",
+    "privacyPolicyURL": "https://igent.ai/privacy",
+    "termsOfServiceURL": "https://igent.ai/terms",
+    "brandColor": "#5E9BFF",
+    "brandColorDark": "#5E9BFF",
+    "composerIcon": "./assets/icon-120.png",
+    "logo": "./assets/icon-256.png",
+    "defaultPrompt": [
+      "Open my Who inbox dashboard.",
+      "Check my Who inbox and summarize unread messages.",
+      "Help me set up a Who address for this workspace."
+    ]
+  }
+}

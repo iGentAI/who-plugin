@@ -1640,7 +1640,7 @@ test("Multi-client manifests (Claude Code, Codex, Cursor, Gemini CLI, Antigravit
     assert.equal(new URL(url).protocol, "https:", url);
   }
   assert.equal(codexMarket.plugins[0].name, "who");
-  assert.equal(codexMarket.plugins[0].source.path, "./");
+  assert.equal(codexMarket.plugins[0].source.path, "./mcp");
   assert.equal(codexMarket.plugins[0].policy.authentication, "ON_USE");
   assert.equal(codexMcp.mcpServers.who.type, "stdio");
   assert.equal(codexMcp.mcpServers.who.cwd, ".");
@@ -5126,7 +5126,7 @@ test("Passive plugin version detection: semver, header capture, status/dashboard
 });
 
 test("CLI --help/-h exits cleanly without mutating state on any subcommand, and wake-webhook CLI works end-to-end", async () => {
-  const cliBin = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "bin", "who-mcp.mjs");
+  const cliBin = path.join(REPO_ROOT, "bin", "who-mcp.mjs");
   const helpDir = fs.mkdtempSync(path.join(os.tmpdir(), "who-cli-help-"));
   const runDir = fs.mkdtempSync(path.join(os.tmpdir(), "who-cli-wake-"));
   const received = [];

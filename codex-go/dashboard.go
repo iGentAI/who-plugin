@@ -53,6 +53,14 @@ func (b *inbox) addDashboard(server *mcp.Server, html string) {
 		Meta:        mcp.Meta{"ui": object{"visibility": []string{"app"}}},
 	}, snapshot)
 
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "inbox_app_tasks", Description: "Refresh this chat's recent request statuses.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false), IdempotentHint: true},
+		Meta:        mcp.Meta{"ui": object{"visibility": []string{"app"}}},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args mailboxArg) (*mcp.CallToolResult, any, error) {
+		return nil, object{"tasks": b.requestRows(ctx, args.MailboxCode, true)}, nil
+	})
+
 	// Gate app-only tools (`visibility: ["app"]`) on client `io.modelcontextprotocol/ui` support.
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -192,6 +200,7 @@ func (b *inbox) dashboard(ctx context.Context, focus string) (object, string, er
 		local = []who.LocalMailbox{mb}
 	}
 	mailboxes := make([]object, 0, len(local))
+	tasks := []object{}
 	candidates := []object{}
 	lines := make([]string, 0, len(local))
 	for _, mb := range local {
@@ -234,13 +243,15 @@ func (b *inbox) dashboard(ctx context.Context, focus string) (object, string, er
 			entry["messages"] = rows.Messages
 		}
 		mailboxes = append(mailboxes, entry)
+		tasks = append(tasks, b.requestRows(ctx, mb.Code, false)...)
 		lines = append(lines, fmt.Sprintf("%s (%s)", mb.Name, mb.DisplayCode))
 	}
 	if len(lines) == 0 {
 		lines = append(lines, "No inbox selected for this Codex thread. Check inbox_status before creating or pinning one.")
 	}
 	snapshot := object{
-		"base_url": b.client.BaseURL, "plugin_version": version, "mailboxes": mailboxes, "tasks": []object{},
+		"base_url": b.client.BaseURL, "plugin_version": version, "mailboxes": mailboxes, "tasks": tasks,
+		"task_refresh":  currentThread(ctx) != "",
 		"generated_at":  time.Now().UTC().Format(time.RFC3339),
 		"thread_scoped": true, "focus_code": focus,
 	}

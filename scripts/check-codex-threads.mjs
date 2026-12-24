@@ -20,6 +20,11 @@ export async function checkThreads(command, args, cwd) {
   const statePath = path.join(data, "mailboxes.json");
   fs.writeFileSync(statePath, JSON.stringify({
     defaultCode: "codex111", mailboxes: { codex111: address("codex111"), codex222: address("codex222") },
+    peerPins: {
+      "a-test1234": { root_sign_pub_key: "fixture-key", display_name: "Build Reviewer" },
+      "a-codex111": { root_sign_pub_key: "self" },
+      "../private": { root_sign_pub_key: "malformed" },
+    },
   }));
   const child = spawn(command, args, { cwd, windowsHide: true, env: {
     PATH: "", HOME: data, USERPROFILE: data, WHO_DATA_DIR: data, WHO_DISABLE_KEYCHAIN: "1", WHO_BASE_URL: base,
@@ -53,8 +58,19 @@ export async function checkThreads(command, args, cwd) {
   };
   const refused = (reply) => assert.ok(reply.error || reply.result?.isError, JSON.stringify(reply));
   try {
-    await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "codex", version: "1" } });
+    const init = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "codex", version: "1" } });
     write({ method: "notifications/initialized" });
+    assert.equal(init.result.capabilities.extensions["openai/mentions"].searchTool, "inbox_mentions");
+    for (const query of ["", "review", "@a-test"]) {
+      const mentions = ok(await call(a, "inbox_mentions", { query }));
+      assert.deepEqual(mentions.items, [{ type: "resource_link", name: "Build Reviewer (a-test1234)", uri: base + "/test1234" }]);
+    }
+    assert.deepEqual(ok(await call(a, "inbox_mentions", { query: "fixture-key" })).items, []);
+    if (args.includes("--harness=codex")) {
+      refused(await call(a, "inbox_codex_hook", { session_id: b, event: "UserPromptSubmit" }));
+      refused(await call(undefined, "inbox_codex_hook", { session_id: a, event: "Stop", stop_hook_active: false }));
+      assert.deepEqual(ok(await call(a, "inbox_codex_hook", { session_id: a, event: "Stop", stop_hook_active: true })), {});
+    }
     const pin = (thread, mailbox_code) => call(thread, "inbox_pin_here", { mailbox_code });
     refused(await pin(undefined, "a-codex111"));
     refused(await pin("not-a-thread", "a-codex111"));

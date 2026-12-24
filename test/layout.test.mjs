@@ -8,6 +8,9 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { AgentInboxClient } from "../mcp/lib/client.mjs";
+import { McpTaskTracker } from "../mcp/lib/extensions.mjs";
+import { handleToolCall } from "../mcp/lib/tools.mjs";
+import { codexTool } from "../mcp/lib/codex-tools.mjs";
 import { runDoctor } from "../mcp/lib/installer.mjs";
 import { codexFiles } from "../scripts/sync-codex-plugin.mjs";
 import { checkThreads } from "../scripts/check-codex-threads.mjs";
@@ -108,6 +111,76 @@ test("the copied server, hook, and doctor run from plugins/claude", async () => 
   }
 });
 
+test("Codex marketplace tracks request progress once, only for the originating chat and mailbox", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "who-tasks-"));
+  const client = new AgentInboxClient(dir, { harness: "codex", autoConnect: false, useKeychain: false });
+  try {
+    const a = "01912345-0000-7000-8000-000000000001";
+    const b = "01912345-0000-7000-8000-000000000002";
+    const mb = { code: "codex111", displayCode: "a-codex111", dispatchMode: "pinned_session", pinnedConversationId: a };
+    client._saveState({ defaultCode: mb.code, mailboxes: { [mb.code]: mb }, peerPins: {} });
+    const tracker = new McpTaskTracker(client);
+    const second = new McpTaskTracker(client);
+    const as = (thread, fn) => client.runWithCallerConversation(thread, fn);
+    let sent = 0;
+    client.send = async (opts) => {
+      assert.equal(opts.fromCode, mb.code);
+      return { status: "available", to: "a-peer1111", message_id: "m-" + ++sent, conversation_id: "conversation",
+        reply_token: "sensitive-token", approval_url: "https://invalid.example/private" };
+    };
+    const args = { to: "a-peer1111", from_code: mb.displayCode, message: "private body", subject: "private subject" };
+    await as(a, () => handleToolCall(client, "inbox_send", args, { taskTracker: tracker }));
+    assert.equal(sent, 1);
+    assert.doesNotMatch(fs.readFileSync(tracker.storePath, "utf8"), /private|sensitive/);
+    const other = await as(b, () => second.createSendTask(args));
+    assert.equal(sent, 2);
+    const reloaded = new McpTaskTracker(client);
+    assert.equal(Object.keys(reloaded.tasks).length, 2);
+    assert.deepEqual(reloaded.listTasks({ thread: a }), []);
+    assert.equal(reloaded.listTasks({ thread: b })[0].taskId, other.taskId);
+    assert.throws(() => reloaded.requireCaller(other.taskId, a));
+    assert.throws(() => reloaded.requireCaller(other.taskId, null));
+    assert.doesNotThrow(() => second.requireCaller(other.taskId, null));
+    let polls = 0;
+    client.getMessageStatus = async (id) => {
+      if (id === "m-2") return { status: "replied", message_id: "m-wrong" };
+      assert.equal(id, "m-1");
+      polls++;
+      return { status: "claimed", message_id: id };
+    };
+    const progress = (thread, mailbox_code = mb.displayCode) => as(thread, async () =>
+      (await codexTool(client, "inbox_app_tasks", { mailbox_code }, tracker)).structuredContent.tasks);
+    const fromSecondProcess = await progress(b);
+    assert.deepEqual(fromSecondProcess.map((row) => row.taskId), [other.taskId]);
+    assert.equal(fromSecondProcess[0].status, "working");
+    assert.deepEqual(await progress(null), []);
+    assert.deepEqual(await progress(a, "a-wrong111"), []);
+    assert.equal(polls, 0);
+    const [task] = await progress(a);
+    assert.equal(task.statusMessage, "Claimed");
+    assert.doesNotMatch(JSON.stringify(task), /private|sensitive/);
+    assert.equal((await progress(a))[0].statusMessage, "Claimed");
+    assert.equal(polls, 1);
+    await assert.rejects(as(b, () => handleToolCall(client, "inbox_app_cancel_task", { task_id: task.taskId }, { taskTracker: tracker })), /No matching/);
+    const reply = (id) => client.emit("message_received", {
+      mailboxCode: mb.displayCode, message: { id: "m-3", conversation_id: "conversation", reply_to: id,
+        from_code: args.to, status: "available", body_text: "private reply" },
+    });
+    reply("m-wrong");
+    reply(null);
+    assert.equal((await progress(a))[0].status, "working");
+    reply("m-1");
+    const [done] = await progress(a);
+    assert.equal(done.statusMessage, "Replied");
+    assert.equal(done.status, "completed");
+    assert.doesNotMatch(JSON.stringify(done), /private|sensitive/);
+    assert.equal(polls, 1);
+  } finally {
+    client.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("Codex marketplace review rejects unscoped or content-bearing cloud webhooks", () => {
   const schema = (...fields) => ({
     type: "object", additionalProperties: false, required: fields,
@@ -168,7 +241,26 @@ test("Codex marketplace installs a standalone Node server with session-scoped ho
 
     const hooks = JSON.parse(read(manifest.hooks)).hooks;
     const invoke = (event, session_id) => {
-      const { command, commandWindows } = hooks[event][0].hooks[0];
+      const hook = hooks[event][0].hooks[0];
+      if (event !== "SessionStart") {
+        assert.equal(hook.type, "mcp_tool");
+        assert.equal(hook.server, "who");
+        assert.equal(hook.tool, "inbox_codex_hook");
+        assert.deepEqual(hook.input, {
+          event, session_id: "${session_id}", ...(event === "Stop" ? { stop_hook_active: "${stop_hook_active}" } : {}),
+        });
+        const params = { _meta: { threadId: session_id }, name: hook.tool, arguments: { event, session_id, stop_hook_active: false } };
+        const res = spawnSync(process.execPath, server.args, {
+          cwd: path.join(root, server.cwd), env, encoding: "utf8", timeout: 10000,
+          input: [...requests.slice(0, 2), { id: 3, method: "tools/call", params }]
+            .map((r) => JSON.stringify({ jsonrpc: "2.0", ...r }) + "\n").join(""),
+        });
+        assert.equal(res.status, 0, res.stderr);
+        const reply = res.stdout.trim().split("\n").map((line) => JSON.parse(line)).find((r) => r.id === 3);
+        assert.deepEqual(JSON.parse(reply.result.content[0].text), reply.result.structuredContent);
+        return reply.result.structuredContent;
+      }
+      const { command, commandWindows } = hook;
       const [, entry] = command.match(/^node "\$\{PLUGIN_ROOT\}\/([^"]+)" --harness=codex$/);
       assert.equal(commandWindows, `node (Join-Path $env:PLUGIN_ROOT '${entry}') --harness=codex`);
       const res = spawnSync(process.execPath, [path.join(root, entry), "--harness=codex"], {

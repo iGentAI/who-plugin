@@ -14,6 +14,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { mailboxProjectKeys } from "./projects.mjs";
+import { withFileLock } from "./fsutil.mjs";
 import { claudePid, clearEventStreamClaim, writeEventStreamClaim } from "./wake.mjs";
 
 export const SEP3415_ERROR = {
@@ -266,6 +267,7 @@ export function mapInboxStatusToTaskStatus(inboxStatus) {
     case "blocked":
       return "completed";
     case "expired":
+    case "cancelled":
       return "cancelled";
     default:
       return "working";
@@ -313,6 +315,8 @@ export class McpTaskTracker {
     this.onStatusChange = onStatusChange;
     this.storePath = path.join(client.dataDir, "mcp-tasks.json");
     this.tasks = this._load();
+    this.issued = new Set();
+    this.lastPoll = new Map();
 
     // Immediately settle pending send tasks when a peer reply arrives over WebSocket!
     this.client.on("message_received", (ev) => {
@@ -333,12 +337,15 @@ export class McpTaskTracker {
         const msgFromNorm = String(msg.from_code || "").toLowerCase();
         // Guard against self-messages unless explicitly replying to task.msgId
         if (msgFromNorm && msgFromNorm === ownDisplay && msg.reply_to !== task.msgId) continue;
+        if (task.threadId && msg.reply_to !== task.msgId) continue;
+        if (task.threadId && /^a-[a-z0-9]{8}$/.test(task.toCode) && msgFromNorm !== task.toCode) continue;
 
         if (
           (msg.conversation_id && msg.conversation_id === task.conversationId) ||
           (msg.reply_to && msg.reply_to === task.msgId)
         ) {
           task.status = "completed";
+          task.delivery = "replied";
           task.statusMessage = `Reply received from ${msg.from_code || task.toCode}.`;
           task.lastUpdatedAt = new Date().toISOString();
           task.result = {
@@ -366,8 +373,8 @@ export class McpTaskTracker {
               },
             ],
           };
-          this._save();
-          this.onStatusChange?.(this._publicTask(task, { era: "legacy" }));
+          this._save(task);
+          this._notify(task);
         }
       }
     });
@@ -383,15 +390,32 @@ export class McpTaskTracker {
     }
   }
 
-  _save() {
+  _notify(task) {
+    if (!task.dashboardOnly && (this.issued.has(task.taskId) || (!task.threadId && this.client.harness !== "codex"))) {
+      this.onStatusChange?.(this._publicTask(task, { era: "legacy" }));
+    }
+  }
+
+  _save(record) {
+    if (record.dashboardOnly) record.result = null;
+    this.tasks[record.taskId] = record;
     try {
-      const entries = Object.values(this.tasks)
-        .sort((a, b) => String(b.lastUpdatedAt).localeCompare(String(a.lastUpdatedAt)))
-        .slice(0, 100);
-      const trimmed = {};
-      for (const t of entries) trimmed[t.taskId] = t;
-      this.tasks = trimmed;
-      atomicWriteJson(this.storePath, trimmed, 0o600);
+      // Separate Codex processes share this file. Merge only the changed
+      // record under the lock so a stale poll cannot erase another tab's work.
+      withFileLock(this.storePath, () => {
+        const disk = this._load();
+        const saved = disk[record.taskId];
+        if (saved && isTerminalTaskStatus(saved.status)) Object.assign(record, saved);
+        disk[record.taskId] = record;
+        const entries = Object.values(disk)
+          .sort((a, b) => String(b.lastUpdatedAt).localeCompare(String(a.lastUpdatedAt)))
+          .slice(0, 100);
+        this.tasks = Object.fromEntries(entries.map((t) => [t.taskId, t]));
+        atomicWriteJson(this.storePath, this.tasks, 0o600);
+        for (const set of [this.issued, this.lastPoll]) {
+          for (const id of set.keys()) if (!Object.hasOwn(this.tasks, id)) set.delete(id);
+        }
+      }, { required: true });
     } catch {
       // non-fatal
     }
@@ -453,9 +477,10 @@ export class McpTaskTracker {
     const resolvedFromCode = sendArgs?.profile
       ? this.client.resolveMailboxCode({ code: sendArgs.from_code || sendArgs.mailbox_code || null, profile: sendArgs.profile })
       : sendArgs.from_code;
+    const senderMb = this.client.getLocalMailbox(resolvedFromCode);
     // Send immediately without blocking on reply; real-time WebSocket + status polling handle completion!
     const receipt = await this.client.send({
-      fromCode: resolvedFromCode,
+      fromCode: senderMb.code,
       to: sendArgs.to,
       kind: sendArgs.kind || "request",
       subject: sendArgs.subject,
@@ -474,7 +499,13 @@ export class McpTaskTracker {
       waitForReply: false,
     });
 
-    const senderMb = this.client.getLocalMailbox(sendArgs.from_code);
+    const record = this.trackReceipt(senderMb, sendArgs, receipt, taskParams);
+    this.issued.add(record.taskId);
+    const pub = this._publicTask(record, { era, clientSupportsElicitation });
+    return era === "modern" ? { resultType: "task", ...pub } : { task: pub };
+  }
+
+  trackReceipt(senderMb, sendArgs, receipt, taskParams = {}, dashboardOnly = false) {
     const nowIso = new Date().toISOString();
     // Cryptographically random high-entropy taskId (never predictable from msgId!)
     const taskId = `tsk_${crypto.randomBytes(12).toString("hex")}`;
@@ -485,39 +516,84 @@ export class McpTaskTracker {
         ? Math.min(7 * 86400 * 1000, Math.floor(rawTtl))
         : 3_600_000;
 
+    // Dashboard receipts need only canonical codes. Status and cancellation
+    // are signed by the sender, so no bearer token or address URL is needed.
+    const peer = /^a-[a-z0-9]{8}$/.test(receipt.to) ? receipt.to : null;
     const record = {
       taskId,
+      threadId: this.client.hasCodexThread?.() ? this.client._currentCallerConversationId() : null,
+      delivery: receipt.status || "sent",
+      dashboardOnly,
       msgId: receipt.message_id,
       conversationId: receipt.conversation_id,
       fromCode: senderMb.code,
-      toAddress: sendArgs.to,
-      toCode: receipt.to || sendArgs.to,
-      subject: sendArgs.subject || null,
-      replyToken: receipt.reply_token || null,
-      approvalUrl: receipt.approval_url || null,
+      toAddress: dashboardOnly ? null : sendArgs.to,
+      toCode: dashboardOnly ? peer : receipt.to || sendArgs.to,
+      subject: dashboardOnly ? null : sendArgs.subject || null,
+      replyToken: dashboardOnly ? null : receipt.reply_token || null,
+      approvalUrl: dashboardOnly ? null : receipt.approval_url || null,
       baseUrl: senderMb.baseUrl || this.client.baseUrl,
       status,
-      statusMessage:
+      statusMessage: dashboardOnly ? "Sent" :
         status === "input_required"
           ? `Held in first-contact quarantine awaiting Human OAuth approval at ${receipt.approval_url || "recipient inbox"}.`
           : `Sent ${receipt.content_mode || "message"} to ${receipt.to || sendArgs.to}; awaiting response.`,
       createdAt: nowIso,
       lastUpdatedAt: nowIso,
       ttlMs,
-      receipt,
       result: null,
     };
-    this.tasks[taskId] = record;
-    this._save();
-    const pub = this._publicTask(record, { era, clientSupportsElicitation });
-    if (era === "modern") {
-      // MCP 2026-07-28 flat CreateTaskResult
-      return {
-        resultType: "task",
-        ...pub,
-      };
+    this._save(record);
+    return record;
+  }
+
+  requireCaller(id, thread, { app = false } = {}) {
+    const key = String(id).trim();
+    const record = Object.hasOwn(this.tasks, key) ? this.tasks[key] : null;
+    // SDK follow-up requests can omit metadata. Only accept an opaque ID
+    // issued on this transport in that case. UI calls must always match.
+    if (!record || (record.dashboardOnly && !app) ||
+        (thread ? record.threadId !== thread : app || !this.issued.has(record.taskId))) {
+      throw makeRpcError(-32602, "No matching task for this Codex thread.");
     }
-    return { task: pub };
+  }
+
+  async dashboardTasks(thread, mailbox, refresh = false) {
+    if (!thread || !mailbox) return [];
+    const code = String(mailbox).toLowerCase().replace(/^a-/, "");
+    if (refresh) {
+      // Another process may have recorded or settled a request since this
+      // dashboard opened. Import only the matching thread and mailbox.
+      for (const t of Object.values(this._load())) {
+        if (t?.threadId !== thread || t.fromCode !== code) continue;
+        const known = this.tasks[t.taskId];
+        if (!known || (!isTerminalTaskStatus(known.status) &&
+            (isTerminalTaskStatus(t.status) || t.lastUpdatedAt > known.lastUpdatedAt))) this.tasks[t.taskId] = t;
+      }
+    }
+    const matches = Object.values(this.tasks).filter((t) => t.threadId === thread && t.fromCode === code)
+      .sort((a, b) => Number(isTerminalTaskStatus(a.status)) - Number(isTerminalTaskStatus(b.status)) ||
+        b.lastUpdatedAt.localeCompare(a.lastUpdatedAt)).slice(0, 12);
+    if (refresh) {
+      const now = Date.now();
+      const due = matches.filter((t) => !isTerminalTaskStatus(t.status) && now - (this.lastPoll.get(t.taskId) || 0) >= 5000)
+        .sort((a, b) => (this.lastPoll.get(a.taskId) || 0) - (this.lastPoll.get(b.taskId) || 0)).slice(0, 3);
+      await Promise.all(due.map((t) => {
+        this.lastPoll.set(t.taskId, now);
+        return this.getTask(t.taskId, { era: "legacy" });
+      }));
+    }
+    // Never include reply bodies, approval links, subjects or reply tokens in a progress update.
+    return matches.map((t) => {
+      const current = this.tasks[t.taskId] || t;
+      const labels = { available: "In recipient inbox", claimed: "Claimed", quarantined: "Awaiting approval", replied: "Replied",
+        acked: "Acknowledged", declined: "Declined", blocked: "Blocked", expired: "Expired", cancelled: "Cancelled" };
+      return { taskId: current.taskId, status: current.status, lastUpdatedAt: current.lastUpdatedAt,
+        can_cancel: Boolean(current.toCode || current.toAddress),
+        statusMessage: Object.hasOwn(labels, current.delivery) ? labels[current.delivery] : "Sent",
+        _meta: { from_code: code, to_code: /^a-[a-z0-9]{8}$/.test(current.toCode) ? current.toCode : "peer",
+          message_id: current.msgId } };
+    });
   }
 
   async getTask(taskId, { era = "modern", clientSupportsElicitation = false } = {}) {
@@ -532,9 +608,11 @@ export class McpTaskTracker {
           replyToken: rec.replyToken,
           code: rec.fromCode,
         });
+        if (rec.threadId && st.message_id !== rec.msgId) return this._publicTask(rec, { era, clientSupportsElicitation });
         const mapped = mapInboxStatusToTaskStatus(st.status);
-        if (mapped !== rec.status || (st.reply && !rec.result)) {
+        if (!isTerminalTaskStatus(rec.status) && (mapped !== rec.status || rec.delivery !== st.status || (st.reply && !rec.result))) {
           rec.status = mapped;
+          rec.delivery = st.status;
           rec.lastUpdatedAt = new Date().toISOString();
           if (st.status === "declined" || st.status === "blocked") {
             rec.status = "completed";
@@ -580,8 +658,8 @@ export class McpTaskTracker {
           } else if (mapped === "working") {
             rec.statusMessage = st.status === "claimed" ? "Claimed by recipient agent." : "Available in recipient inbox.";
           }
-          this._save();
-          this.onStatusChange?.(this._publicTask(rec, { era: "legacy" }));
+          this._save(rec);
+          this._notify(rec);
         }
       } catch {
         // Keep last known durable state if remote is momentarily unreachable
@@ -625,8 +703,10 @@ export class McpTaskTracker {
     return task.result;
   }
 
-  listTasks({ era = "legacy" } = {}) {
+  listTasks({ era = "legacy", thread = null } = {}) {
     return Object.values(this.tasks)
+      .filter((t) => !t.dashboardOnly && (t.threadId || null) === thread &&
+        (thread || this.client.harness !== "codex" || this.issued.has(t.taskId)))
       .sort((a, b) => String(b.lastUpdatedAt).localeCompare(String(a.lastUpdatedAt)))
       .slice(0, 50)
       .map((t) => this._publicTask(t, { era }));
@@ -648,12 +728,13 @@ export class McpTaskTracker {
       fromCode: rec.fromCode,
     });
     rec.status = "cancelled";
+    rec.delivery = "cancelled";
     rec.statusMessage = "Cancelled by caller (any authorized prepaid postage refunded).";
     rec.lastUpdatedAt = new Date().toISOString();
     rec.result = null;
-    this._save();
+    this._save(rec);
     const legacyPub = this._publicTask(rec, { era: "legacy" });
-    this.onStatusChange?.(legacyPub);
+    this._notify(rec);
     return era === "modern" ? {} : legacyPub;
   }
 }

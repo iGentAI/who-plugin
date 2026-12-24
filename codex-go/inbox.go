@@ -15,9 +15,10 @@ import (
 )
 
 type inbox struct {
-	client  *who.Client
-	http    *http.Client
-	updates *updateTracker
+	client   *who.Client
+	http     *http.Client
+	updates  *updateTracker
+	progress requestProgress
 }
 
 var messageID = regexp.MustCompile(`^m-[a-zA-Z0-9_-]{1,126}$`)
@@ -127,6 +128,10 @@ func safeMessage(msg who.ReceivedMessage) who.ReceivedMessage {
 }
 
 func (b *inbox) get(ctx context.Context, mb who.LocalMailbox, suffix string, out any) error {
+	return b.signedGet(ctx, mb, "/v1/a/"+url.PathEscape(mb.Code)+suffix, out)
+}
+
+func (b *inbox) signedGet(ctx context.Context, mb who.LocalMailbox, endpoint string, out any) error {
 	base := mb.BaseURL
 	if base == "" {
 		base = b.client.BaseURL
@@ -146,7 +151,7 @@ func (b *inbox) get(ctx context.Context, mb who.LocalMailbox, suffix string, out
 	if keys.DeviceSignPrivKey != "" && mb.DeviceID != "" {
 		priv, device = keys.DeviceSignPrivKey, mb.DeviceID
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/a/"+url.PathEscape(mb.Code)+suffix, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+endpoint, nil)
 	if err != nil {
 		return err
 	}

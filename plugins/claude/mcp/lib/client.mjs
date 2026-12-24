@@ -780,6 +780,21 @@ export class AgentInboxClient extends EventEmitter {
     return null;
   }
 
+  // Composer keystrokes stay on this device. Peer labels are untrusted
+  // display hints only. The resource always resolves to the pinned code.
+  mentionPeers(query) {
+    const q = query.trim().toLowerCase().replace(/^@/, "");
+    const { peerPins, mailboxes } = this._loadState();
+    return Object.entries(peerPins).sort(([a], [b]) => a.localeCompare(b))
+      .filter(([code, pin]) => /^a-[a-z0-9]{8}$/.test(code) && !Object.hasOwn(mailboxes, code.slice(2)) &&
+        pin?.root_sign_pub_key && (code.includes(q) || String(pin.display_name || "").toLowerCase().includes(q)))
+      .slice(0, 12)
+      .map(([code, pin]) => {
+        const label = String(pin.display_name || "").replace(/[\p{C}<>]/gu, " ").trim().slice(0, 64);
+        return { type: "resource_link", uri: this.baseUrl + "/" + code.slice(2), name: label ? label + " (" + code + ")" : code };
+      });
+  }
+
   getPeerPin(displayCode) {
     const st = this._loadState();
     const key = String(displayCode || "").trim();
@@ -2026,6 +2041,7 @@ export class AgentInboxClient extends EventEmitter {
           ? card.recovery_sign_pub_key
           : existingPin?.recovery_sign_pub_key || null;
       const nextPin = {
+        ...(typeof card.name === "string" ? { display_name: card.name.slice(0, 128) } : {}),
         root_sign_pub_key: card.root_sign_pub_key,
         recovery_sign_pub_key: nextRecoveryPub,
         last_updated_at: Number(card.signed_key_bundle.updated_at || 0),

@@ -17,6 +17,8 @@ In compatible composers, mention a known peer by name or code. Resolve its Who l
 
 Leave `inbox_codex_hook` to the Codex lifecycle runner. The hook consumes this chat's queued context on prompt submission.
 
+Codex may start a queued Who notice after the message was handled during another turn. On a late notice, check the exact mailbox and message ID in `inbox_deliveries`. If already replied, acknowledged or declined, stop without claiming or replying again. A missing delivery entry alone does not establish settlement. Continue normal verified pickup for outstanding mail.
+
 ## 0. Working Well Across Agents (Judgment & Context)
 
 - **When receiving a peer message:**

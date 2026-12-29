@@ -50,7 +50,7 @@ import {
   verifySignedKeyBundle,
 } from "./crypto.mjs";
 import { DoorbellWebSocket } from "./ws.mjs";
-import { CODEX_THREAD_ID, queueCodexNotice, resolveCodexBin } from "./codex-queue.mjs";
+import { CODEX_THREAD_ID, queueCodexNotice, removeCodexNotice, resolveCodexBin } from "./codex-queue.mjs";
 import { E2EETunnelSession, TunnelHost } from "./tunnel.mjs";
 import {
   atomicWriteFile,
@@ -433,6 +433,8 @@ export class AgentInboxClient extends EventEmitter {
     this.codexPinnedWake = this.harness === "codex" && options.codexPinnedWake === true;
     this.codexQueueBindings = this.isDaemon ? options.codexQueueBindings || new Map() : new Map();
     this.codexQueueRunner = options.codexQueueRunner || queueCodexNotice;
+    this.codexQueueRemover = options.codexQueueRemover || removeCodexNotice;
+    this._codexCleanup = new Map();
     this.agentApiBin = options.agentApiBin || null;
     this.agentApiRunner = typeof options.agentApiRunner === "function" ? options.agentApiRunner : null;
     this.spawnRunner = typeof options.spawnRunner === "function" ? options.spawnRunner : null;
@@ -653,7 +655,7 @@ export class AgentInboxClient extends EventEmitter {
 
   _isLiveDispatchEntry(entry, nowMs = Date.now()) {
     if (!entry || typeof entry !== "object") return false;
-    if (["delivered", "codex_queue_attempted", "codex_queue_accepted"].includes(entry.state)) return true;
+    if (["delivered", "codex_queue_attempted", "codex_queue_accepted", "codex_queue_settled"].includes(entry.state)) return true;
     if (entry.state === "spawning" || entry.state === "pushing") {
       const ageMs = nowMs - Number(entry.updatedAt || 0);
       if (Number.isFinite(ageMs) && ageMs >= -30_000 && ageMs <= 60_000 && this._isPidAlive(Number(entry.pid))) {
@@ -671,25 +673,18 @@ export class AgentInboxClient extends EventEmitter {
     return this._isLiveDispatchEntry(entries[key]);
   }
 
-  _claimCrossProcessDispatch(mailboxCode, msgId, seq, state, extra = {}) {
+  _updateDispatch(mailboxCode, msgId, seq, update) {
     const key = this._dispatchKey(mailboxCode, msgId, seq);
-    let claimed = false;
-    withFileLock(this.dispatchStatePath, () => {
+    return withFileLock(this.dispatchStatePath, () => {
       const data = readJsonOrDefault(this.dispatchStatePath, { entries: {} });
       const entries =
         data?.entries && typeof data.entries === "object" && !Array.isArray(data.entries)
           ? { ...data.entries }
           : {};
       const nowMs = Date.now();
-      if (Object.hasOwn(entries, key) && this._isLiveDispatchEntry(entries[key], nowMs)) {
-        return;
-      }
-      entries[key] = {
-        state,
-        pid: process.pid,
-        updatedAt: nowMs,
-        ...extra,
-      };
+      const entry = update(entries[key], nowMs);
+      if (!entry) return null;
+      entries[key] = { ...entry, pid: process.pid, updatedAt: nowMs };
       const keys = Object.keys(entries);
       if (keys.length > 500) {
         keys.sort((a, b) => Number(entries[a]?.updatedAt || 0) - Number(entries[b]?.updatedAt || 0));
@@ -698,29 +693,18 @@ export class AgentInboxClient extends EventEmitter {
         }
       }
       atomicWriteJson(this.dispatchStatePath, { entries }, 0o600);
-      claimed = true;
+      return entries[key];
     }, { required: true });
-    return claimed;
+  }
+
+  _claimCrossProcessDispatch(mailboxCode, msgId, seq, state, extra = {}) {
+    return Boolean(this._updateDispatch(mailboxCode, msgId, seq, (entry, now) =>
+      this._isLiveDispatchEntry(entry, now) ? null : { state, ...extra }));
   }
 
   _completeCrossProcessDispatch(mailboxCode, msgId, seq, extra = {}) {
-    const key = this._dispatchKey(mailboxCode, msgId, seq);
     try {
-      withFileLock(this.dispatchStatePath, () => {
-        const data = readJsonOrDefault(this.dispatchStatePath, { entries: {} });
-        const entries =
-          data?.entries && typeof data.entries === "object" && !Array.isArray(data.entries)
-            ? { ...data.entries }
-            : {};
-        entries[key] = {
-          ...(Object.hasOwn(entries, key) ? entries[key] : {}),
-          state: "delivered",
-          pid: process.pid,
-          updatedAt: Date.now(),
-          ...extra,
-        };
-        atomicWriteJson(this.dispatchStatePath, { entries }, 0o600);
-      }, { required: true });
+      this._updateDispatch(mailboxCode, msgId, seq, entry => ({ ...entry, state: "delivered", ...extra }));
     } catch {
       // non-fatal
     }
@@ -735,7 +719,7 @@ export class AgentInboxClient extends EventEmitter {
           data?.entries && typeof data.entries === "object" && !Array.isArray(data.entries)
             ? { ...data.entries }
             : {};
-        if (Object.hasOwn(entries, key) && entries[key]?.state !== "delivered") {
+        if (Object.hasOwn(entries, key) && !["delivered", "codex_queue_settled"].includes(entries[key]?.state)) {
           delete entries[key];
           atomicWriteJson(this.dispatchStatePath, { entries }, 0o600);
         }
@@ -2270,6 +2254,10 @@ export class AgentInboxClient extends EventEmitter {
       extraHeaders,
     });
 
+    if (kind === "reply" && replyTo && receipt.message_id && receipt.delivery !== "refused") {
+      await this._settleLocalMessage(senderMb, replyTo);
+    }
+
     onProgress?.(3, 4, `Delivery status: ${receipt.delivery}`);
 
     if (!waitForReply) {
@@ -2666,17 +2654,60 @@ export class AgentInboxClient extends EventEmitter {
     // Claim by message ID across redeliveries. A crash after launching the CLI can
     // hide a successful enqueue, so an ambiguous attempt is never retried automatically.
     const dispatch = { convId: threadId, via: "codex_queue" };
+    let queueId;
     try {
       if (!this._claimCrossProcessDispatch(mb.code, msg.id, 0, "codex_queue_attempted", dispatch)) return;
-      const queueId = await this.codexQueueRunner(details);
-      this._completeCrossProcessDispatch(mb.code, msg.id, 0, { ...dispatch, state: "codex_queue_accepted", queueId });
+      queueId = await this.codexQueueRunner(details);
+      const entry = this._updateDispatch(mb.code, msg.id, 0, prev => {
+        // Another process can settle the message while the CLI is starting.
+        if (!prev || prev.via !== "codex_queue" || prev.convId !== threadId || prev.queueId) return null;
+        return { ...prev, queueId, state: prev.state === "codex_queue_settled" ? prev.state : "codex_queue_accepted" };
+      });
       this.emit("codex_queue", { status: "accepted", ...details, queueId });
+      if (entry?.state === "codex_queue_settled") await this._removeSettledNotice(mb, msg.id, entry);
     } catch (error) {
-      // ENOENT means the `codex` binary was never spawned, so no enqueue could have occurred.
-      if (error?.code === "ENOENT") {
+      // A missing executable is safe to retry. A failed receipt write after
+      // acceptance must leave the original attempt in place, even on ENOENT.
+      if (!queueId && error?.code === "ENOENT") {
         this._releaseCrossProcessDispatch(mb.code, msg.id, 0);
       }
       this.emit("codex_queue", { status: "unconfirmed", ...details, code: error?.code || error?.name });
+    }
+  }
+
+  // Settlement and the CLI receipt can arrive in either order, including in
+  // different processes. The writer that sees both owns cleanup. Keep a
+  // tombstone even if the queue entry already started or the host lacks delete.
+  async _settleLocalMessage(mb, messageId) {
+    if (this.harness !== "codex" || typeof messageId !== "string" || !/^[a-zA-Z0-9._-]{1,64}$/.test(messageId)) {
+      this._markLocalRead(mb.displayCode, [messageId]);
+      return;
+    }
+    const key = this._dispatchKey(mb.code, messageId, 0);
+    if (this._codexCleanup.has(key)) return this._codexCleanup.get(key);
+    try {
+      const entry = this._updateDispatch(mb.code, messageId, 0, prev => {
+        if (prev && (prev.via !== "codex_queue" || prev.state === "codex_queue_settled")) return null;
+        if (!prev && mb.dispatchMode !== "pinned_session" && !this.codexQueueBindings.size) return null;
+        return { via: "codex_queue", ...prev, state: "codex_queue_settled" };
+      });
+      this._markLocalRead(mb.displayCode, [messageId]);
+      if (entry?.queueId) await this._removeSettledNotice(mb, messageId, entry);
+    } catch {
+      // A local cleanup failure cannot undo a successful relay operation.
+      this.emit("codex_queue", { status: "cleanup_failed", mailboxCode: mb.displayCode, messageId });
+    }
+  }
+
+  async _removeSettledNotice(mb, messageId, { convId: threadId, queueId }) {
+    const key = this._dispatchKey(mb.code, messageId, 0);
+    const receipt = { threadId, queueId, mailboxCode: mb.displayCode, messageId };
+    const pending = Promise.resolve().then(() => this.codexQueueRemover(receipt)).catch(() => "cleanup_failed");
+    this._codexCleanup.set(key, pending);
+    try {
+      this.emit("codex_queue", { ...receipt, status: await pending });
+    } finally {
+      this._codexCleanup.delete(key);
     }
   }
 
@@ -3141,6 +3172,12 @@ export class AgentInboxClient extends EventEmitter {
     const filePath = path.join(this.inboxDir, `${safeFileKey(convId)}.jsonl`);
     let recorded = null;
     withFileLock(filePath, () => {
+      // A sync begun before settlement may still return an available message.
+      // Do not put that stale snapshot back into the prompt or Stop hook.
+      if (this.harness === "codex") {
+        const key = this._dispatchKey(mb.code, msg.id, 0);
+        if (readJsonOrDefault(this.dispatchStatePath, {})?.entries?.[key]?.state === "codex_queue_settled") return;
+      }
       const existing = this._loadInboxFile(convId);
       const msgSeq = Number(msg.seq || 0);
       const existingIdx = existing.findIndex(
@@ -4409,7 +4446,7 @@ export class AgentInboxClient extends EventEmitter {
     const res = await this._signedFetch(mb, "POST", `/v1/a/${mb.code}/messages/${encodeURIComponent(msgId)}/ack`, {
       body,
     });
-    this._markLocalRead(mb.displayCode, [msgId]);
+    await this._settleLocalMessage(mb, msgId);
     const targetConv = this._effectivePinnedConversation(mb) || this.resolveActiveConversationId(null);
     this._clearTurnContext(targetConv, msgId);
     this.emit("resource_updated", "who://unread");
@@ -4480,14 +4517,7 @@ export class AgentInboxClient extends EventEmitter {
     return null;
   }
 
-  async reply(args = {}) {
-    const res = await this._replyInner(args);
-    // Answered: the hook must not bring this message up again.
-    this._markLocalRead(null, [args.replyTo]);
-    return res;
-  }
-
-  async _replyInner({
+  async reply({
     replyTo,
     message,
     to = null,
@@ -4496,7 +4526,7 @@ export class AgentInboxClient extends EventEmitter {
     subject = null,
     refs = [],
     contentMode = "auto",
-  }) {
+  } = {}) {
     if (!replyTo) {
       throw new Error("`reply_to` (the message_id being answered) is required.");
     }
@@ -5996,6 +6026,10 @@ export class AgentInboxClient extends EventEmitter {
               }
             }
             void this.syncMailbox(mb.code).catch(() => {});
+          } else if (this.harness === "codex" && ev.type === "message_settled" && ev.mailbox_code === mb.displayCode &&
+              typeof ev.msg_id === "string" && /^[a-zA-Z0-9._-]{1,64}$/.test(ev.msg_id) &&
+              ["acked", "replied", "declined"].includes(ev.status)) {
+            void this._settleLocalMessage(mb, ev.msg_id);
           } else if (ev.type === "topic_message") {
             this.emit("topic_message_received", { mailboxCode: mb.code, event: ev });
             this.emit("resource_updated", "who://topics");

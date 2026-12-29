@@ -191,10 +191,21 @@ test("Codex marketplace review rejects unscoped or content-bearing cloud webhook
     inputSchema: schema("mailbox_code", "route"), payloadSchema: schema("mailbox_code", "msg_id"),
   };
   event.inputSchema.required = ["mailbox_code"];
+  const scope = { type: "string", enum: ["e2ee_only", "all_admitted"], default: "e2ee_only" };
+  event.inputSchema.properties.scope = scope;
   const tools = ["profile", "list_mine", "read", "send", "reply", "discover", "directory_search", "reputation"]
     .map((name) => ({ name: "remote_inbox_" + name }));
   const check = () => checkCatalog({ capabilities: { events: {} } }, { events: [event] }, { tools });
   check();
+  for (const bad of [{ default: "all_admitted" }, { enum: ["e2ee_only"] }, { enum: [...scope.enum, "held"] }, { type: "boolean" }]) {
+    event.inputSchema.properties.scope = { ...scope, ...bad };
+    assert.throws(check);
+  }
+  delete event.inputSchema.properties.scope;
+  assert.throws(check);
+  event.inputSchema.properties.scope = scope;
+  event.inputSchema.required = ["mailbox_code", "scope"];
+  assert.throws(check);
   event.inputSchema.required = [];
   assert.throws(check);
   event.inputSchema.required = ["mailbox_code"];

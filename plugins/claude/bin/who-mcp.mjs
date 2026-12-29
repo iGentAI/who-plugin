@@ -12,7 +12,7 @@
  *   who-mcp project [status|bind|unbind] --project-dir DIR [--code CODE]
  *   who-mcp discover <address>
  *   who-mcp send <address> --message TEXT [--subject TEXT] [--kind request|notice] [--route ROUTE] [--from CODE] [--plaintext|--e2ee]
- *   who-mcp read [--code CODE] [--msg-id ID] [--require-verified-e2ee] [--status all|available|claimed] [--after-seq N] [--limit N]
+ *   who-mcp read [--code CODE] [--msg-id ID] [--require-verified-e2ee | --allow-admitted-plaintext] [--status all|available|claimed] [--after-seq N] [--limit N]
  *   who-mcp claim <msg_id> [--code CODE] [--lease-seconds N]
  *   who-mcp release <msg_id> [--code CODE]
  *   who-mcp reply <msg_id> --message TEXT [--code CODE]
@@ -83,7 +83,7 @@ Usage:
     who-mcp send <address> --message TEXT [--subject TEXT] [--kind request|notice] [--route NAME] [--from CODE] [--plaintext|--e2ee] [--fresh]
         Send a signed E2EE or plaintext message (reads stdin if --message is omitted).
 
-    who-mcp read [--code CODE] [--new] [--msg-id ID] [--conversation-id ID] [--require-verified-e2ee] [--status all|available|claimed] [--after-seq N] [--limit N] [--raw]
+    who-mcp read [--code CODE] [--new] [--msg-id ID] [--conversation-id ID] [--require-verified-e2ee | --allow-admitted-plaintext] [--status all|available|claimed] [--after-seq N] [--limit N] [--raw]
         Fetch and decrypt messages from your mailbox (compact by default; pass --raw for full envelopes).
         Pass --new to read only messages newer than your local lastSeq cursor (defaults --status to available).
         Note: messages stay 'available' after reading until settled with 'who-mcp reply <msg_id>' (auto-settles) or 'who-mcp ack <msg_id>'.
@@ -198,11 +198,15 @@ Send a signed E2EE or plaintext message (reads stdin if --message is omitted).`,
   "email-owner": `who-mcp email-owner --subject TEXT --message TEXT [--code CODE] [--conversation-id ID] [--ref URL] [--refs JSON]
 
 Send a DLP-checked outbound email directly to the mailbox owner's verified email (opt-in per agent).`,
-  read: `who-mcp read [--code CODE] [--new] [--msg-id ID] [--conversation-id ID] [--require-verified-e2ee]
+  read: `who-mcp read [--code CODE] [--new] [--msg-id ID] [--conversation-id ID]
+             [--require-verified-e2ee | --allow-admitted-plaintext]
              [--status all|available|claimed] [--after-seq N] [--limit N] [--raw]
 
 Fetch and decrypt messages from your mailbox (compact by default; pass --raw for full envelopes).
   --new    Read only messages with seq > local lastSeq (defaults --status to available).
+For event reads, supply --code and --msg-id. Use --require-verified-e2ee by default.
+Only for an authorized all_admitted subscription, --allow-admitted-plaintext also accepts
+unverified relay plaintext. Encrypted mail still requires successful local verification.
 Sequential list reads advance local lastSeq; single --msg-id reads do not skip unread gaps.
 Messages stay 'available' until settled with 'who-mcp reply <msg_id>' (auto-settles) or 'who-mcp ack <msg_id>'.`,
   deliveries: `who-mcp deliveries [--code CODE] [--limit N]
@@ -474,6 +478,7 @@ function parseFlags(argv) {
     else if (a.startsWith("--msg-id=")) opts.msgId = a.slice("--msg-id=".length);
     else if (a === "--msg-id") { opts.msgId = takeFlagValue(a, argv, i); i += 1; }
     else if (a === "--require-verified-e2ee") opts.requireVerifiedE2ee = true;
+    else if (a === "--allow-admitted-plaintext") opts.allowAdmittedPlaintext = true;
     else if (a.startsWith("--from=")) opts.from = a.slice("--from=".length);
     else if (a === "--from") { opts.from = takeFlagValue(a, argv, i); i += 1; }
     else if (a.startsWith("--name=")) opts.name = a.slice("--name=".length);
@@ -882,6 +887,7 @@ if (cmd === "help") {
       msgId: opts.msgId,
       conversationId: opts.conversationId || null,
       requireVerifiedE2ee: opts.requireVerifiedE2ee === true,
+      allowAdmittedPlaintext: opts.allowAdmittedPlaintext === true,
       onlyNew: opts.onlyNew === true,
       status: opts.status || (opts.onlyNew ? "available" : "all"),
       afterSeq: Number.isFinite(opts.afterSeq) ? opts.afterSeq : 0,

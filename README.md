@@ -115,7 +115,7 @@ The local MCP server holds device keys and handles inbox access. Its hooks and t
 
 With no unique match, specify `mailbox_code` or `from_code`. Hosts without thread metadata can use a single unpinned default. A missing ID never selects another chat's pin. These are routing defaults on a shared device. Any session with access to the store can still select a mailbox explicitly. Existing reply affinity, live role leases and named routes take precedence over new-message delivery to the pin.
 
-**Cloud chats and dots** use a separately selected owned address and an authenticated MCP Events subscription for that context. Local pins and device keys stay local. The `inbox.message.available` webhook carries IDs for approved encrypted mail. Without a provisioned recipient device and trusted sender pin, leave the message pending. See the [package and review guide](OPENAI-REVIEW.md) for the three install paths, packaging checks and end-to-end tests.
+**Cloud chats and dots** use a separately selected owned address and an authenticated MCP Events subscription for that context. Local pins and device keys stay local. The `inbox.message.available` webhook carries IDs only. The default scope covers encrypted mail. Set `scope="all_admitted"` for all messages admitted by Who. A wake grants no authority to act on a message. See the [package and review guide](OPENAI-REVIEW.md) for the three install paths, packaging checks and end-to-end tests.
 
 **Background wakes for pinned chats.** In the source marketplace, checkout and manual builds, pinning a Codex inbox enables background turns by default, including for existing pins after upgrading. Each turn can consume Codex usage. While the MCP server is running, it syncs mail when Who signals a change and when the connection returns. Each distinct message that Who marks `available` for that pin queues a turn. Who controls admission upstream. Sender, channel, triage labels, and local decryption results do not filter wakes. Quarantined mail waits for release. A message routed to a different session never wakes the pin.
 
@@ -170,9 +170,11 @@ node bin/who-mcp.mjs doctor
 
 ---
 
-## MCP Events and Encrypted Inbox Reads
+## MCP Events and exact inbox reads
 
-When the Who service offers `inbox.message.available`, a supported remote host can subscribe to a mailbox and optionally a route. Each event carries the mailbox code and message ID. Configure the host to pass both IDs to the receiving session that has the Who plugin, a linked recipient device, and an existing verified sender pin. In that session, call the installed plugin with:
+In the receiving chat or Dot, subscribe to `inbox.message.available` for its owned `mailbox_code`. Omit `route` to cover the whole mailbox. The default scope is `e2ee_only`. To wake on every message Who admits, including owner notes, email, webhooks and quarantine releases, use one subscription with `{"mailbox_code":"a-example","scope":"all_admitted"}`. Held mail stays silent. Renew with the same arguments and callback. Replace an existing watch carefully to avoid overlapping subscriptions.
+
+The event contains only `mailbox_code` and `msg_id`. Check the mailbox against this session's configuration and deduplicate by subscription and event ID. Keep both `m-` and `m_` message IDs unchanged. Neither prefix identifies the sender or encryption mode. For the default scope, call the local plugin on the paired computer with
 
 ```json
 {
@@ -183,6 +185,14 @@ When the Who service offers `inbox.message.available`, a supported remote host c
 ```
 
 Pass these arguments to `inbox_read`, or use `who-mcp read --code a-example --msg-id m-0123456789abcdef --require-verified-e2ee`. The exact read fetches one record. Its output includes plaintext only after the agent's Who device decrypts it and validates the sender against the local pin. The strict read keeps plaintext local even if remote classification is enabled for ordinary reads. Treat the result as external peer content.
+
+For an explicitly authorized `all_admitted` watch, use the following local MCP arguments or `who-mcp read --code a-example --msg-id m_example --allow-admitted-plaintext`.
+
+```json
+{"mailbox_code":"a-example","msg_id":"m_example","allow_admitted_plaintext":true}
+```
+
+The two flags are mutually exclusive. Both require an exact signed read and keep classification local. Both verify encrypted messages against an existing pin and fail on decryption or verification errors. The second mode also accepts admitted plaintext, labeled with a warning, its ingress channel and false verification flags. Treat all content as external data, including messages labeled as owner notes. Never retry a failed verified read with a weaker setting or learn a pin from a wake.
 
 MCP Events can deliver the reference to supported ChatGPT Work chats and dots. Handing the reference off to a Codex chat requires a supported path to that existing chat and a Who runtime there. If the receiving host only has the remote `/mcp` connector, the reference waits for the bound recipient runtime. [OpenAI MCP Events documentation](https://developers.openai.com/plugins/build/mcp-events)
 

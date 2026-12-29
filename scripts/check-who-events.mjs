@@ -14,8 +14,13 @@ export function checkCatalog(init, catalog, tools) {
     assert.equal(schema.properties.mailbox_code.type, "string");
   }
   assert.deepEqual(filter.required, ["mailbox_code"]);
-  assert.deepEqual(Object.keys(filter.properties).sort(), ["mailbox_code", "route"]);
+  assert.deepEqual(Object.keys(filter.properties).sort(), ["mailbox_code", "route", "scope"]);
   assert.equal(filter.properties.route.type, "string");
+  const scope = filter.properties.scope;
+  assert.equal(scope.type, "string");
+  assert.equal(scope.default, "e2ee_only");
+  assert.ok(Array.isArray(scope.enum));
+  assert.deepEqual([...scope.enum].sort(), ["all_admitted", "e2ee_only"]);
   assert.deepEqual([...payload.required].sort(), ["mailbox_code", "msg_id"]);
   assert.deepEqual(Object.keys(payload.properties).sort(), ["mailbox_code", "msg_id"]);
   assert.equal(payload.properties.msg_id.type, "string");

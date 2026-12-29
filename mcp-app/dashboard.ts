@@ -338,7 +338,7 @@ function framePeerMessageForModel(opts: {
 }
 
 const app = new App(
-  { name: "Who", version: "0.12.17" },
+  { name: "Who", version: "0.12.18" },
   { availableDisplayModes: ["inline", "fullscreen"] },
 );
 const sessionClaimUrls: Record<string, string> = {};
@@ -962,7 +962,7 @@ function bindHandlers(active: MailboxItem | null): void {
     btn.onclick = async () => {
       const msgId = btn.dataset.chatId || "";
       const mbCode = btn.dataset.chatMb || "";
-      if (!/^m-[a-zA-Z0-9_-]{1,126}$/.test(msgId) || !/^a-[a-zA-Z0-9_-]{1,64}$/.test(mbCode)) {
+      if (!/^m[-_][a-zA-Z0-9_-]{1,126}$/.test(msgId) || !/^a-[a-zA-Z0-9_-]{1,64}$/.test(mbCode)) {
         setBanner("Invalid Who message reference.", true);
         render();
         return;

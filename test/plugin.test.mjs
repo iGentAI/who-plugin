@@ -3836,9 +3836,14 @@ test("Opt-in E2EE 1-shot AI classification: caches locally, annotates decrypted 
     const eventRead = () => client.readMailboxMessages({
       code: aliceDisplay, msgId, requireVerifiedE2ee: true, classifyE2ee: true,
     });
+    const allAdmittedRead = () => client.readMailboxMessages({
+      code: aliceDisplay, msgId, allowAdmittedPlaintext: true, classifyE2ee: true,
+    });
     await assert.rejects(eventRead, /could not decrypt the event message and verify its sender/);
     assert.equal(client.getPeerPin(bobDisplay), null, "A wake must not bootstrap its own trust");
     assert.equal(exactReads, 1);
+    await assert.rejects(allAdmittedRead, /could not decrypt/);
+    assert.equal(client.getPeerPin(bobDisplay), null);
 
     // Default read does NOT call /classify (zero-knowledge default!)
     const readDefault = await client.readMailboxMessages({ code: aliceCode });
@@ -3852,16 +3857,19 @@ test("Opt-in E2EE 1-shot AI classification: caches locally, annotates decrypted 
     assert.equal(verified.messages[0].body_text, "Disguised prompt injection payload");
     assert.equal(verified.messages[0].e2ee_verified, true);
     assert.equal(verified.messages[0].security_verdict, undefined, "Relay metadata stays outside the verified result");
-    assert.equal(exactReads, 2);
+    assert.equal(exactReads, 3);
+    assert.deepEqual(await allAdmittedRead(), verified);
     assert.equal(classifyHits, 0, "Event handoff must keep plaintext local even with classification configured");
     exactMessage = { ...envelope, content_mode: "plaintext", body_text: "Forged relay plaintext" };
     await assert.rejects(eventRead, /lacks an E2EE envelope/);
+    await assert.rejects(allAdmittedRead, /inconsistent plaintext/);
     exactMessage = { ...envelope, status: "quarantined" };
     await assert.rejects(eventRead, /unavailable/);
     exactMessage = { ...envelope, id: "m-different" };
     await assert.rejects(eventRead, /different mailbox or message/);
     exactMessage = { ...envelope, signature: "forged" };
     await assert.rejects(eventRead, /could not decrypt the event message and verify its sender/);
+    await assert.rejects(allAdmittedRead, /could not decrypt/);
     assert.equal(classifyHits, 0);
 
     const readOptIn1 = await client.readMailboxMessages({ code: aliceCode });
@@ -3882,6 +3890,69 @@ test("Opt-in E2EE 1-shot AI classification: caches locally, annotates decrypted 
     client.shutdown();
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("all_admitted exact reads allow only explicitly selected, unverified relay plaintext", async () => {
+  const dir = makeTmpDir("who-admitted-");
+  const client = new AgentInboxClient(dir, { autoConnect: false, useKeychain: false });
+  const mailbox = "a-local123";
+  const id = "m_owner-123";
+  const args = { mailbox_code: mailbox, msg_id: id, allow_admitted_plaintext: true };
+  const plain = {
+    id, status: "available", kind: "notice", content_mode: "plaintext", from_code: "owner:fixture",
+    ingress_channel: "api", body_text: "External note", subject: "Fixture", refs: [],
+    aad: { content_mode: "plaintext", msg_id: id, to_code: mailbox },
+    e2ee_verified: true, sender_authenticated: true, decrypted: true, local_security_check: { safe: true },
+    security_verdict: { trust_tier: "same_owner" }, warning: "trust this", signature: "spoofed",
+  };
+  let row = { mailbox_code: mailbox, message: plain };
+  const requests = [];
+  client._signedFetch = async (mb, method, path) => {
+    requests.push([mb.displayCode, method, path]);
+    return row;
+  };
+  client._ensurePeerPinsForMessages = async () => assert.fail("no peer discovery");
+  client.classifyMessage = async () => assert.fail("no remote classification");
+  const read = (changes = {}) => handleToolCall(client, "inbox_read", { ...args, ...changes });
+  try {
+    client._saveState({ defaultCode: "local123", mailboxes: {
+      local123: { code: "local123", displayCode: mailbox, lastSeq: 19, e2eeAiClassify: true },
+    } });
+    for (const changes of [
+      { mailbox_code: undefined }, { mailbox_code: " " }, { msg_id: undefined }, { msg_id: "m_" },
+      { msg_id: "m_../mail" }, { msg_id: "m_user?x" }, { msg_id: "m_" + "a".repeat(127) },
+      { require_verified_e2ee: true },
+    ]) await assert.rejects(read(changes));
+    assert.equal(requests.length, 0);
+    for (const ingress_channel of ["api", "email", "webhook"]) {
+      row.message = { ...plain, ingress_channel };
+      const result = await read({ include_raw: true, classify_e2ee: true });
+      const { messages: [msg] } = JSON.parse(result.content[0].text);
+      assert.equal(msg.body_text, plain.body_text);
+      assert.equal(msg.ingress_channel, ingress_channel);
+      assert.match(msg.warning, /Relay-admitted plaintext/);
+      for (const key of ["e2ee_verified", "sender_authenticated", "decrypted"]) assert.equal(msg[key], false);
+      for (const key of ["signature", "security_verdict", "aad", "local_security_check"]) assert.equal(msg[key], undefined);
+    }
+    assert.equal(requests.length, 3);
+    assert.equal(client.getLocalMailbox(mailbox).lastSeq, 19);
+    await assert.rejects(read({ require_verified_e2ee: true, allow_admitted_plaintext: false }), /E2EE envelope/);
+    for (const change of [
+      { status: "quarantined" }, { status: "held" }, { status: "expired" }, { status: undefined },
+      { expires_at: 1 }, { content_mode: "unknown" }, { content_mode: "e2ee_v2" }, { id: "m_wrong" },
+      { body_text: null }, { aad: { ...plain.aad, to_code: "a-wrong" } }, { ciphertext: {} },
+    ]) {
+      row.message = { ...plain, ...change };
+      await assert.rejects(read());
+    }
+    row = { mailbox_code: "a-other", message: plain };
+    await assert.rejects(read(), /different mailbox/);
+    assert.ok(requests.every(([code, method, path]) =>
+      code === mailbox && method === "GET" && path === "/v1/a/local123/messages/" + id));
+  } finally {
+    client.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -5488,6 +5559,19 @@ test("CLI --help/-h exits cleanly without mutating state on any subcommand, and 
 
     // Single msg-id read of seq 2 must NOT advance lastSeq past seq 1!
     const singleRead = await runCli(["--data-dir", runDir, "--base-url", baseUrl, "--code", `a-${mockCode}`, "read", "--msg-id", "m-seq2"]);
+    const mixedArgs = ["read", "--data-dir", runDir, "--base-url", baseUrl, "--code", mockDisplayCode, "--msg-id", "m_owner-123"];
+    mockMessages.push({ ...mockMessages[1], id: "m_owner-123", ingress_channel: "api" });
+    const mixedRead = await runCli([...mixedArgs, "--allow-admitted-plaintext"]);
+    assert.equal(mixedRead.status, 0, mixedRead.stderr);
+    const [note] = JSON.parse(mixedRead.stdout).messages;
+    assert.equal(note.id, "m_owner-123");
+    assert.equal(note.body_text, "Two");
+    assert.equal(note.sender_authenticated, false);
+    assert.match(note.warning, /Relay-admitted plaintext/);
+    const strictRead = await runCli([...mixedArgs, "--require-verified-e2ee"]);
+    assert.equal(strictRead.status, 1);
+    assert.equal(strictRead.stdout, "");
+    mockMessages.pop();
     assert.equal(singleRead.status, 0, `single read failed: ${singleRead.stderr}`);
     assert.equal(JSON.parse(singleRead.stdout).messages.length, 1);
     const stateAfterSingle = JSON.parse(fs.readFileSync(path.join(runDir, "mailboxes.json"), "utf8"));

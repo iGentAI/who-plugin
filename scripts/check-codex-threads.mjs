@@ -147,6 +147,8 @@ export async function checkThreads(command, args, cwd, hooks, { useDefaultStore 
     assert.equal(focused.focus_code, "a-codex222");
     assert.equal(focused.mailboxes[0].thread_binding, "elsewhere");
     refused(await call(a, "inbox_read", { msg_id: "m-test", require_verified_e2ee: true }));
+    refused(await call(a, "inbox_read", { msg_id: "m_owner", allow_admitted_plaintext: true }));
+    refused(await call(a, "inbox_read", { mailbox_code: "a-codex111", allow_admitted_plaintext: true }));
     const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
     assert.equal(state.defaultCode, "codex111");
     assert.equal(state.mailboxes.codex111.routeRules.review, "existing");

@@ -164,8 +164,8 @@ func (b *inbox) routeCall(next mcp.MethodHandler) mcp.MethodHandler {
 			}
 		}
 		if strings.TrimPrefix(strings.ToLower(strings.TrimSpace(code)), "a-") == "" {
-			if call.Params.Name == "inbox_read" && string(args["require_verified_e2ee"]) == "true" {
-				return nil, errors.New("a verified E2EE read requires mailbox_code and msg_id")
+			if call.Params.Name == "inbox_read" && (string(args["require_verified_e2ee"]) == "true" || string(args["allow_admitted_plaintext"]) == "true") {
+				return nil, errors.New("an event read requires mailbox_code and msg_id")
 			}
 			view, err := b.view(thread)
 			if err != nil {

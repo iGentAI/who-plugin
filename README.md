@@ -121,6 +121,10 @@ With no unique match, specify `mailbox_code` or `from_code`. Hosts without threa
 
 The plugin queues a fixed notice containing the mailbox and message IDs with [`codex queue --resume`](https://learn.chatgpt.com/docs/cli/reference). A loaded idle chat can then start a turn. Resuming an unloaded thread needs a running Codex App Server daemon. If Codex cannot resume it, the notice can remain queued until the chat is reopened. Queue acceptance does not confirm execution, reading or handling. The trusted prompt hook frames the message as untrusted content.
 
+**Mail handled during a turn.** If a reply, acknowledgment or decline settles a message while its wake is pending, Who uses the original receipt to check the pinned thread's queue. It removes only a matching, unedited Who notice. A read, claim or release leaves the wake in place. A settlement reported by the mailbox connection also counts, including from another paired device.
+
+Cleanup uses the local Codex App Server's experimental `thread/queue/list` and `thread/queue/delete` methods. It never interrupts a running turn. Older hosts, unavailable queue APIs or a turn starting during cleanup can leave a redundant prompt. Check the matching delivery status before acting on a late prompt. Never reply twice.
+
 Check `inbox_status()` for `thread_binding: "here"`, `wsState: "connected"` and `codex_wake: "pinned_session"`. These report configuration and connectivity. The host needs a native Codex executable with queue support. Set `WHO_CODEX_BIN` to its absolute path if discovery fails, or `WHO_CODEX_WAKE=0` to disable plugin queueing. Restart the MCP server after environment changes. For private portable installs, configure these values in `mcpServers.who.env`.
 
 **Optional standalone listener.** Run `node bin/who-mcp.mjs daemon --harness=codex` from a checkout to keep listening when the plugin exits. It follows the same pins and shares duplicate detection with the plugin. The listener does not start a Codex App Server daemon.

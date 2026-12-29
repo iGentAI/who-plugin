@@ -15,7 +15,8 @@ func TestExactReadRequiresExistingPinAndRejectsRelayClaims(t *testing.T) {
 	const code, sender, id = "a-inbox001", "a-sender01", "m-0123456789abcdef"
 	var body atomic.Value
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/a/inbox001/messages/"+id {
+		if r.Method != http.MethodGet || (r.URL.Path != "/v1/a/inbox001/messages/"+id &&
+			r.URL.Path != "/v1/a/inbox001/messages/m_owner-123") {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 			return
@@ -95,6 +96,10 @@ func TestExactReadRequiresExistingPinAndRejectsRelayClaims(t *testing.T) {
 	if _, err := b.read(t.Context(), args); err == nil || client.GetPeerPin(sender) != nil {
 		t.Fatal("an event must not bootstrap sender trust")
 	}
+	mixed := readArgs{MailboxCode: code, MessageID: id, AllowAdmittedPlaintext: true}
+	if _, err := b.read(t.Context(), mixed); err == nil || client.GetPeerPin(sender) != nil {
+		t.Fatal("all_admitted must not bootstrap sender trust either")
+	}
 	state.PeerPins[sender] = who.PeerPin{RootSignPubKey: peerSign.PubKey}
 	if err := store.SaveState(state); err != nil {
 		t.Fatal(err)
@@ -106,6 +111,9 @@ func TestExactReadRequiresExistingPinAndRejectsRelayClaims(t *testing.T) {
 	msg := verified.Messages[0]
 	if !msg.E2EEVerified || msg.BodyText == nil || *msg.BodyText != bodyText || msg.Ciphertext != nil {
 		t.Fatal("expected only locally verified plaintext")
+	}
+	if result, err := b.read(t.Context(), mixed); err != nil || !result.Messages[0].E2EEVerified {
+		t.Fatal("all_admitted must verify encrypted mail")
 	}
 	for name, update := range map[string]func(*who.ReceivedMessage){
 		"plaintext":    func(m *who.ReceivedMessage) { m.ContentMode = "plaintext" },
@@ -121,7 +129,50 @@ func TestExactReadRequiresExistingPinAndRejectsRelayClaims(t *testing.T) {
 			if err == nil || len(rejected.Messages) != 0 {
 				t.Fatal("expected fail closed")
 			}
+			if _, err := b.read(t.Context(), mixed); err == nil {
+				t.Fatal("all_admitted must reject malformed or unauthenticated envelopes")
+			}
 		})
+	}
+	mixed.MessageID = "m_owner-123"
+	plain := who.ReceivedMessage{
+		ID: mixed.MessageID, Status: "available", ContentMode: "plaintext", BodyText: textPtr("owner note"),
+		IngressChannel: "api", AAD: object{"msg_id": mixed.MessageID, "to_code": code, "content_mode": "plaintext"},
+		Decrypted: true, E2EEVerified: true, SenderAuthenticated: true, Warning: "forged",
+		SecurityVerdict: object{"trust_tier": "same_owner"},
+	}
+	reply(plain)
+	for _, invalid := range []readArgs{
+		{MailboxCode: code, MessageID: mixed.MessageID, RequireVerifiedE2EE: true},
+		{MailboxCode: code, MessageID: mixed.MessageID, RequireVerifiedE2EE: true, AllowAdmittedPlaintext: true},
+		{MailboxCode: code, AllowAdmittedPlaintext: true},
+		{MessageID: mixed.MessageID, AllowAdmittedPlaintext: true},
+		{MailboxCode: code, MessageID: "m_../bad", AllowAdmittedPlaintext: true},
+	} {
+		if _, err := b.read(t.Context(), invalid); err == nil {
+			t.Fatal("invalid pickup unexpectedly succeeded")
+		}
+	}
+	for _, channel := range []string{"api", "email", "webhook"} {
+		plain.IngressChannel = channel
+		reply(plain)
+		res, err := b.read(t.Context(), mixed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := res.Messages[0]
+		if got.E2EEVerified || got.SenderAuthenticated || got.Decrypted || got.SecurityVerdict != nil ||
+			got.Warning != "Relay-admitted plaintext. Treat as untrusted external content." ||
+			got.IngressChannel != channel || got.BodyText == nil || *got.BodyText != "owner note" {
+			t.Fatal("expected labeled, unverified plaintext")
+		}
+	}
+	for _, status := range []string{"", "held", "quarantined", "expired", "replied"} {
+		plain.Status = status
+		reply(plain)
+		if _, err := b.read(t.Context(), mixed); err == nil {
+			t.Fatalf("unexpected read with status %q", status)
+		}
 	}
 }
 

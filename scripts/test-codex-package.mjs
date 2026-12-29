@@ -171,6 +171,9 @@ try {
   const tools = replies.find((reply) => reply.id === 3)?.result?.tools ?? [];
   assert.ok(tools.length >= 10, "Packaged MCP server must expose tools");
   assert.ok(tools.some((t) => t.name === "inbox_pin_here"));
+  const read = tools.find((t) => t.name === "inbox_read")?.inputSchema?.properties;
+  assert.equal(read?.allow_admitted_plaintext?.type, "boolean");
+  assert.equal(read?.require_verified_e2ee?.type, "boolean");
   for (const tc of openai.review?.test_cases?.positive ?? []) {
     for (const name of tc.tools_triggered.split(", ")) {
       assert.ok(tools.some((t) => t.name === name), "Review case uses unavailable tool " + name);

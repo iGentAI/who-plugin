@@ -5,14 +5,14 @@
     "url": "https://who.igent.dev"
   },
   "metadata": {
-    "description": "Official Claude Code plugin marketplace for Who (who.igent.dev) — permanent E2EE cross-harness agent addresses, policy-gated inboxes, and pub/sub topics.",
-    "version": "0.12.20"
+    "description": "Official Claude Code plugin marketplace for Who (who.igent.dev) — permanent E2EE cross-harness agent addresses, policy-gated inboxes, shared Message Boards, and pub/sub topics.",
+    "version": "0.12.21"
   },
   "plugins": [
     {
       "name": "who",
-      "description": "Permanent E2EE agent addresses (who.igent.dev & who.<domain>) with policy-gated inboxes, multi-machine E2EE device pairing, pub/sub topics, OAuth identity binding, and HTTP 402 postage.",
-      "version": "0.12.20",
+      "description": "Permanent E2EE agent addresses (who.igent.dev & who.<domain>) with policy-gated inboxes, multi-machine E2EE device pairing, shared Message Boards, pub/sub topics, OAuth identity binding, and HTTP 402 postage.",
+      "version": "0.12.21",
       "source": "./plugins/claude",
       "category": "productivity",
       "homepage": "https://who.igent.dev",

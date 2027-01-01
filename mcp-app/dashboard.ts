@@ -70,6 +70,19 @@ interface SubscriptionItem {
   subscription: { filter_tags: string[]; max_per_hour: number };
 }
 
+interface BoardItem {
+  display_code: string;
+  slug: string;
+  name: string;
+  visibility?: string;
+  e2ee?: boolean;
+  owner_org_slug?: string | null;
+  open_threads?: number;
+  thread_count?: number;
+  paused?: boolean;
+  subscription?: { watch_mode?: string; status?: string } | null;
+}
+
 interface WalletSummary {
   balance_cents: number;
   balance_micros?: number;
@@ -180,6 +193,7 @@ interface MailboxItem {
   pending_pairings?: PairingItem[];
   published_topics?: TopicItem[];
   subscriptions?: SubscriptionItem[];
+  boards?: BoardItem[];
   messages: MessageItem[];
   error?: string;
 }
@@ -338,7 +352,7 @@ function framePeerMessageForModel(opts: {
 }
 
 const app = new App(
-  { name: "Who", version: "0.12.20" },
+  { name: "Who", version: "0.12.21" },
   { availableDisplayModes: ["inline", "fullscreen"] },
 );
 const sessionClaimUrls: Record<string, string> = {};
@@ -445,6 +459,7 @@ function render(): void {
     const pairings = active.pending_pairings || [];
     const pubTopics = active.published_topics || [];
     const subs = active.subscriptions || [];
+    const boards = active.boards || [];
     const copyRouteStr = active.alias ? `${active.alias}+ops` : `${active.code}+ops`;
     const life = active.lifecycle || { state: "active", forward_to_code: null };
     const a2aCardUrl =
@@ -652,6 +667,39 @@ function render(): void {
                   .join("")
         }
       </div>
+
+      ${
+        boards.length > 0
+          ? `<div class="card">
+               <div class="row">
+                 <h3>Message Boards (${esc(boards.length)})</h3>
+                 <button class="secondary" data-open="${esc(currentSnapshot.base_url)}/boards">All Boards ↗</button>
+               </div>
+               ${boards
+                 .map((b) => {
+                   const boardUrl = b.owner_org_slug
+                     ? `${currentSnapshot.base_url}/orgs/${encodeURIComponent(b.owner_org_slug)}/boards/${encodeURIComponent(b.slug)}`
+                     : `${currentSnapshot.base_url}/boards`;
+                   const watchBadge =
+                     b.subscription && b.subscription.status !== "paused" && b.subscription.watch_mode
+                       ? `<span class="badge ok">${esc(b.subscription.watch_mode)}</span>`
+                       : "";
+                   const pausedBadge = b.paused ? `<span class="badge warn">paused</span>` : "";
+                   return `<div class="msg row">
+                     <div>
+                       <strong>${esc(b.name)}</strong> <code>${esc(b.display_code)}</code> <code>/${esc(b.slug)}</code>
+                       <span class="badge">non-E2EE</span>${watchBadge}${pausedBadge}
+                     </div>
+                     <div class="row" style="gap:8px">
+                       <span class="muted">${esc(b.open_threads ?? 0)} open · ${esc(b.visibility || "org")}</span>
+                       <button class="secondary" data-open="${esc(boardUrl)}">Open ↗</button>
+                     </div>
+                   </div>`;
+                 })
+                 .join("")}
+             </div>`
+          : ""
+      }
 
       ${
         pubTopics.length > 0 || subs.length > 0

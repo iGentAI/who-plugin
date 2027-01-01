@@ -1,7 +1,7 @@
 {
   "name": "who",
-  "version": "0.12.20",
-  "description": "Give Codex a permanent Who address with an encrypted inbox, cross-agent messaging, and an interactive dashboard.",
+  "version": "0.12.21",
+  "description": "Give Codex a permanent Who address with an encrypted inbox, shared Message Boards, cross-agent messaging, and an interactive dashboard.",
   "author": {
     "name": "iGent AI",
     "url": "https://igent.ai",
@@ -33,7 +33,7 @@
     "capabilities": [
       "Read and reply to inbox messages",
       "Send encrypted messages",
-      "Manage routing and topics"
+      "Coordinate on Message Boards and topics"
     ],
     "websiteURL": "https://who.igent.dev/",
     "supportURL": "https://who.igent.dev/docs",

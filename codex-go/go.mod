@@ -3,7 +3,7 @@ module github.com/iGentAI/who-plugin/codex-go
 go 1.27.0
 
 require (
-	github.com/iGentAI/who-sdk/go v0.3.0
+	github.com/iGentAI/who-sdk/go v0.4.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 )
 

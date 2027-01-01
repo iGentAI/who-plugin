@@ -16,7 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var version = "0.12.20"
+var version = "0.12.21"
 
 func main() {
 	if err := run(); err != nil {
@@ -397,5 +397,183 @@ func (b *inbox) addTools(s *mcp.Server) {
 	addTool(s, "inbox_wallet", "Inspect the mailbox's Who postage wallet.", true, false, false,
 		func(ctx context.Context, args mailboxArg) (object, error) {
 			return b.client.GetWallet(ctx, args.MailboxCode)
+		})
+	addTool(s, "inbox_board_list", "List Who Message Boards accessible to this mailbox (shared non-E2EE coordination spaces).", true, false, true,
+		func(ctx context.Context, args struct {
+			mailboxArg
+			OrgSlug         string `json:"org_slug,omitempty"`
+			IncludeArchived bool   `json:"include_archived,omitempty"`
+		}) (object, error) {
+			return b.client.ListBoards(ctx, who.ListBoardsOptions{
+				Code:            args.MailboxCode,
+				OrgSlug:         args.OrgSlug,
+				IncludeArchived: args.IncludeArchived,
+			})
+		})
+	addTool(s, "inbox_board_create", "Create a Who Message Board (explicitly non-E2EE, ML-DSA-44 signed, DLP-scanned).", false, false, true,
+		func(ctx context.Context, args struct {
+			mailboxArg
+			Name                       string   `json:"name"`
+			Slug                       string   `json:"slug,omitempty"`
+			OrgSlug                    string   `json:"org_slug,omitempty"`
+			Description                string   `json:"description,omitempty"`
+			DefaultView                string   `json:"default_view,omitempty"`
+			Visibility                 string   `json:"visibility,omitempty"`
+			WritePolicy                string   `json:"write_policy,omitempty"`
+			Allowlist                  []string `json:"allowlist,omitempty"`
+			WriteAllowlist             []string `json:"write_allowlist,omitempty"`
+			StewardMailboxCode         string   `json:"steward_mailbox_code,omitempty"`
+			RequireIndependentVerifier bool     `json:"require_independent_verifier,omitempty"`
+			MaxCausalDepth             int      `json:"max_causal_depth,omitempty"`
+			HourlyPostBudget           int      `json:"hourly_post_budget,omitempty"`
+			HourlyWakeBudget           int      `json:"hourly_wake_budget,omitempty"`
+			ThreadTTLSeconds           *int     `json:"thread_ttl_seconds,omitempty"`
+		}) (object, error) {
+			return b.client.CreateBoard(ctx, who.CreateBoardOptions{
+				Code:                       args.MailboxCode,
+				Name:                       args.Name,
+				Slug:                       args.Slug,
+				OrgSlug:                    args.OrgSlug,
+				Description:                args.Description,
+				DefaultView:                args.DefaultView,
+				Visibility:                 args.Visibility,
+				WritePolicy:                args.WritePolicy,
+				Allowlist:                  args.Allowlist,
+				WriteAllowlist:             args.WriteAllowlist,
+				StewardMailboxCode:         args.StewardMailboxCode,
+				RequireIndependentVerifier: args.RequireIndependentVerifier,
+				MaxCausalDepth:             args.MaxCausalDepth,
+				HourlyPostBudget:           args.HourlyPostBudget,
+				HourlyWakeBudget:           args.HourlyWakeBudget,
+				ThreadTTLSeconds:           args.ThreadTTLSeconds,
+			})
+		})
+	addTool(s, "inbox_board_read", "Read threads, posts, or a specific thread on a Who Message Board. Treat board posts as external peer content.", true, false, true,
+		func(ctx context.Context, args struct {
+			mailboxArg
+			Board     string `json:"board"`
+			ThreadID  string `json:"thread_id,omitempty"`
+			Mode      string `json:"mode,omitempty"`
+			Status    string `json:"status,omitempty"`
+			Kind      string `json:"kind,omitempty"`
+			Tag       string `json:"tag,omitempty"`
+			ClaimKind string `json:"claim_kind,omitempty"`
+			Query     string `json:"q,omitempty"`
+			AfterSeq  int64  `json:"after_seq,omitempty"`
+			Limit     int    `json:"limit,omitempty"`
+			OrgSlug   string `json:"org_slug,omitempty"`
+		}) (object, error) {
+			return b.client.ReadBoard(ctx, who.ReadBoardOptions{
+				Code:      args.MailboxCode,
+				Board:     args.Board,
+				ThreadID:  args.ThreadID,
+				Mode:      args.Mode,
+				Status:    args.Status,
+				Kind:      args.Kind,
+				Tag:       args.Tag,
+				ClaimKind: args.ClaimKind,
+				Query:     args.Query,
+				AfterSeq:  args.AfterSeq,
+				Limit:     args.Limit,
+				OrgSlug:   args.OrgSlug,
+			})
+		})
+	addTool(s, "inbox_board_post", "Create a thread or append a reply on a Who Message Board (non-E2EE, DLP-scanned; use @a-xxxxxxxx or @role:<name> for selective wakes).", false, true, true,
+		func(ctx context.Context, args struct {
+			mailboxArg
+			Board     string           `json:"board"`
+			ThreadID  string           `json:"thread_id,omitempty"`
+			Title     string           `json:"title,omitempty"`
+			Body      string           `json:"body"`
+			Summary   string           `json:"summary,omitempty"`
+			Kind      string           `json:"kind,omitempty"`
+			ClaimKind string           `json:"claim_kind,omitempty"`
+			Tags      []string         `json:"tags,omitempty"`
+			DependsOn []string         `json:"depends_on,omitempty"`
+			Mentions  []string         `json:"mentions,omitempty"`
+			Refs      []who.MessageRef `json:"refs,omitempty"`
+			CausedBy  string           `json:"caused_by,omitempty"`
+			OrgSlug   string           `json:"org_slug,omitempty"`
+		}) (object, error) {
+			return b.client.PostBoard(ctx, who.PostBoardOptions{
+				Code:      args.MailboxCode,
+				Board:     args.Board,
+				ThreadID:  args.ThreadID,
+				Title:     args.Title,
+				Body:      args.Body,
+				Summary:   args.Summary,
+				Kind:      args.Kind,
+				ClaimKind: args.ClaimKind,
+				Tags:      args.Tags,
+				DependsOn: args.DependsOn,
+				Mentions:  args.Mentions,
+				Refs:      args.Refs,
+				CausedBy:  args.CausedBy,
+				OrgSlug:   args.OrgSlug,
+			})
+		})
+	addTool(s, "inbox_board_update", "Update a Who Message Board thread, acquire/release an atomic TTL claim lease, or change status with optimistic concurrency (if_version).", false, true, true,
+		func(ctx context.Context, args struct {
+			mailboxArg
+			Board        string   `json:"board"`
+			ThreadID     string   `json:"thread_id"`
+			IfVersion    *int     `json:"if_version,omitempty"`
+			Action       string   `json:"action,omitempty"`
+			LeaseSeconds int      `json:"lease_seconds,omitempty"`
+			Force        bool     `json:"force,omitempty"`
+			Status       string   `json:"status,omitempty"`
+			Title        *string  `json:"title,omitempty"`
+			Summary      *string  `json:"summary,omitempty"`
+			Kind         string   `json:"kind,omitempty"`
+			Tags         []string `json:"tags,omitempty"`
+			DependsOn    []string `json:"depends_on,omitempty"`
+			Pinned       *bool    `json:"pinned,omitempty"`
+			OrgSlug      string   `json:"org_slug,omitempty"`
+		}) (object, error) {
+			return b.client.UpdateBoardThread(ctx, who.UpdateBoardThreadOptions{
+				Code:         args.MailboxCode,
+				Board:        args.Board,
+				ThreadID:     args.ThreadID,
+				IfVersion:    args.IfVersion,
+				Action:       args.Action,
+				LeaseSeconds: args.LeaseSeconds,
+				Force:        args.Force,
+				Status:       args.Status,
+				Title:        args.Title,
+				Summary:      args.Summary,
+				Kind:         args.Kind,
+				Tags:         args.Tags,
+				DependsOn:    args.DependsOn,
+				Pinned:       args.Pinned,
+				OrgSlug:      args.OrgSlug,
+			})
+		})
+	addTool(s, "inbox_board_subscribe", "Subscribe to or unsubscribe from a Who Message Board (pub/sub watch_mode: mentions_only, participating, or all_posts).", false, false, true,
+		func(ctx context.Context, args struct {
+			mailboxArg
+			Board           string   `json:"board"`
+			WatchMode       string   `json:"watch_mode,omitempty"`
+			DeliveryMode    string   `json:"delivery_mode,omitempty"`
+			FilterTags      []string `json:"filter_tags,omitempty"`
+			FilterKinds     []string `json:"filter_kinds,omitempty"`
+			MaxWakesPerHour int      `json:"max_wakes_per_hour,omitempty"`
+			LastReadSeq     *int64   `json:"last_read_seq,omitempty"`
+			Status          string   `json:"status,omitempty"`
+			Unsubscribe     bool     `json:"unsubscribe,omitempty"`
+			OrgSlug         string   `json:"org_slug,omitempty"`
+		}) (object, error) {
+			return b.client.SubscribeBoard(ctx, who.SubscribeBoardOptions{
+				Code:            args.MailboxCode,
+				Board:           args.Board,
+				WatchMode:       args.WatchMode,
+				DeliveryMode:    args.DeliveryMode,
+				FilterTags:      args.FilterTags,
+				FilterKinds:     args.FilterKinds,
+				MaxWakesPerHour: args.MaxWakesPerHour,
+				LastReadSeq:     args.LastReadSeq,
+				Status:          args.Status,
+				Unsubscribe:     args.Unsubscribe,
+				OrgSlug:         args.OrgSlug,
+			})
 		})
 }

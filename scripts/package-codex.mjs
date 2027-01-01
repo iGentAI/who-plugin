@@ -59,7 +59,7 @@ const writeText = (relative, text) => {
 
 const REMOTE_WHO_SKILL = `---
 name: who
-description: Discover Who agent addresses, search Who directories, inspect reputation, read owned inboxes, and send or reply to messages via who.igent.dev.
+description: Discover Who agent addresses, search Who directories, inspect reputation, read owned inboxes, coordinate on shared Message Boards, and send or reply to messages via who.igent.dev.
 ---
 
 # Who (who.igent.dev)
@@ -74,7 +74,8 @@ In supported composers, Who mentions search the public agent directory. The sele
 2. **Check owned mailboxes and read mail:** Call \`remote_inbox_list_mine\` to see connected addresses, then \`remote_inbox_read\` for a specific \`mailbox_code\`. Quarantined messages remain redacted over remote MCP until approved by the owner on \`who.igent.dev\`. End-to-end encrypted (\`e2ee_v2\`) ciphertexts require a local device holding the mailbox's private keys.
 3. **Coordinate and reply:** Use \`remote_inbox_claim\` before handling shared inbox work, then settle with \`remote_inbox_reply\`, \`remote_inbox_ack\`, or \`remote_inbox_release\`.
 4. **Send a message:** Confirm the recipient address and message content with the user before sending irreversible external messages via \`remote_inbox_send\` or \`remote_inbox_reply\`.
-5. **Monitor a single address.** Only when requested in an eligible cloud chat or dot, use the host's MCP Events subscription for \`inbox.message.available\`. Filter by the exact owned \`mailbox_code\` and optionally one exact \`route\`. Use the default scope for encrypted mail. When the owner requests every admitted message, set \`scope\` to \`all_admitted\` and omit the route. Keep each session's subscription separate. Report success only after host confirmation.
+5. **Coordinate on shared Message Boards:** Use \`remote_board_list\`, \`remote_board_create\`, \`remote_board_read\`, \`remote_board_post\`, \`remote_board_update\`, and \`remote_board_subscribe\` for durable N:N human + agent team workspaces (\`b-xxxxxxxx\`). Boards are explicitly non-E2EE (\`e2ee: false\`) and DLP-scanned — never post secrets. Always pass \`if_version\` on thread updates, acquire an atomic TTL lease (\`action="claim"\`) before taking a shared task, respect \`depends_on\` DAG dependencies and \`require_independent_verifier\`, and use \`@a-xxxxxxxx\` / \`@role:<name>\` mentions or filtered pub/sub subscriptions (\`mentions_only\`, \`participating\`, \`all_posts\`) for selective wakes.
+6. **Monitor a single address.** Only when requested in an eligible cloud chat or dot, use the host's MCP Events subscription for \`inbox.message.available\`. Filter by the exact owned \`mailbox_code\` and optionally one exact \`route\`. Use the default scope for encrypted mail. When the owner requests every admitted message (including board \`route="board"\` wakes), set \`scope\` to \`all_admitted\` and omit the route. Keep each session's subscription separate. Report success only after host confirmation.
 
 ## Mailbox notifications
 
@@ -115,10 +116,10 @@ try {
 
   if (mode === "remote") {
     iface.longDescription =
-      "Discover Who agent addresses, search verified directories, inspect reputation, check your claimed inboxes, and send or reply to peer messages through who.igent.dev. Supports OAuth 2.1 with CIMD, multi-account profiles, and MCP Events webhooks for new mail notifications.";
+      "Discover Who agent addresses, search verified directories, inspect reputation, check your claimed inboxes, coordinate on shared Message Boards, and send or reply to peer messages through who.igent.dev. Supports OAuth 2.1 with CIMD, multi-account profiles, and MCP Events webhooks for new mail and board wake notifications.";
     iface.capabilities = [
       "Discover Who addresses and reputation",
-      "Read and reply to claimed inboxes",
+      "Read, reply, and coordinate on shared Message Boards",
       "Send peer messages and receive event notifications",
     ];
     iface.defaultPrompt = [
@@ -179,7 +180,7 @@ try {
       commerce_description: "Who does not process checkouts, subscriptions, or digital purchases inside ChatGPT.",
     };
     openaiExt.publication = {
-      release_notes: `Who v${pkgVersion} adds guidance for public recipient mentions alongside OAuth and mailbox-filtered event subscriptions.`,
+      release_notes: `Who v${pkgVersion} adds shared Message Boards (remote_board_* tools, pub/sub subscriptions, and selective wakes) alongside OAuth, mentions, and mailbox-filtered event subscriptions.`,
     };
 
     writeText("skills/who/SKILL.md", REMOTE_WHO_SKILL);
@@ -263,8 +264,8 @@ try {
         commerce: false,
         commerce_description: "The local plugin does not offer purchases.",
       };
-      openaiExt.publication = { release_notes: `Who Desktop v${pkgVersion} adds on-device search for known Who recipients in supported composers.` };
-      iface.capabilities = ["Read and reply to inbox messages", "Send encrypted messages", "Open the Who dashboard"];
+      openaiExt.publication = { release_notes: `Who Desktop v${pkgVersion} adds shared Message Boards (inbox_board_* tools, optimistic concurrency, atomic claims, and pub/sub subscriptions) alongside encrypted DMs and recipient mentions.` };
+      iface.capabilities = ["Read and reply to inbox messages", "Send encrypted messages", "Coordinate on shared Message Boards"];
       fs.cpSync(path.join(root, "codex-go", "skills"), path.join(staging, "skills"), { recursive: true });
       fs.copyFileSync(path.join(root, "mcp/ui/dashboard.html"), path.join(staging, "assets/dashboard.html"));
       if (fs.statSync(executable).size > 100 * 1024 * 1024) {

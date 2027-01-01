@@ -1344,10 +1344,11 @@ async function buildDashboardSnapshot(client, focusCode = null, taskTracker = nu
   for (const mb of localMailboxes) {
     if (focusCode && mb.code !== String(focusCode).toLowerCase().replace(/^a-/, "")) continue;
     try {
-      const [info, msgs, topicsRes, pairingsRes, walletRes] = await Promise.all([
+      const [info, msgs, topicsRes, boardsRes, pairingsRes, walletRes] = await Promise.all([
         client.getMailboxDetails(mb.code),
         client.readMailboxMessages({ code: mb.code, status: "all", limit: 40 }),
         client.listTopics(mb.code).catch(() => ({ published: [], subscriptions: [] })),
+        client.listBoards({ code: mb.code }).catch(() => ({ boards: [] })),
         client.listPendingPairings(mb.code).catch(() => ({ pairings: [] })),
         client.getWallet(mb.code).catch(() => null),
       ]);
@@ -1378,6 +1379,7 @@ async function buildDashboardSnapshot(client, focusCode = null, taskTracker = nu
         pending_pairings: (pairingsRes.pairings || []).map(compactPairingSummary),
         published_topics: topicsRes.published || [],
         subscriptions: topicsRes.subscriptions || [],
+        boards: boardsRes.boards || [],
         directory: info.remote.directory || null,
         reputation: info.remote.reputation || null,
         wallet: walletRes?.wallet || null,
@@ -1406,6 +1408,7 @@ async function buildDashboardSnapshot(client, focusCode = null, taskTracker = nu
         pending_pairings: [],
         published_topics: [],
         subscriptions: [],
+        boards: [],
         error: err.message,
         messages: [],
       });

@@ -69,6 +69,18 @@ func TestDashboardCapabilitiesAndToolGating(t *testing.T) {
 				t.Fatal("non-UI client should not receive app-only tool inbox_app_snapshot")
 			}
 		}
+		toolNames := map[string]bool{}
+		for _, tool := range listed.Tools {
+			toolNames[tool.Name] = true
+		}
+		for _, reqTool := range []string{
+			"inbox_board_list", "inbox_board_create", "inbox_board_read",
+			"inbox_board_post", "inbox_board_update", "inbox_board_subscribe",
+		} {
+			if !toolNames[reqTool] {
+				t.Fatalf("expected board tool %s to be registered on codex-go server", reqTool)
+			}
+		}
 
 		res, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: dashboardURI})
 		if err != nil {

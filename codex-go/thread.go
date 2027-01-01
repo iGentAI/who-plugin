@@ -147,7 +147,8 @@ func (b *inbox) routeCall(next mcp.MethodHandler) mcp.MethodHandler {
 		switch call.Params.Name {
 		case "inbox_discover", "inbox_send", "inbox_reply":
 			field = "from_code"
-		case "inbox_read", "inbox_claim", "inbox_ack", "inbox_release", "inbox_tighten", "inbox_wallet":
+		case "inbox_read", "inbox_claim", "inbox_ack", "inbox_release", "inbox_tighten", "inbox_wallet",
+			"inbox_board_list", "inbox_board_create", "inbox_board_read", "inbox_board_post", "inbox_board_update", "inbox_board_subscribe":
 		default:
 			return next(ctx, method, req)
 		}

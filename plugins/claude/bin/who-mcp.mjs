@@ -110,6 +110,10 @@ Usage:
     who-mcp ack <msg_id> [--status acked|replied|declined] [--code CODE]
         Settle a message and capture or refund attached postage.
 
+    who-mcp board <list|create|read|post|update|subscribe|unsubscribe> [args...] [--code CODE]
+        Interact with shared non-E2EE Who Message Boards (list, create, read threads/posts, post/reply,
+        claim/release/update with --if-version, or manage pub/sub board subscriptions). Run 'who-mcp board --help'.
+
     who-mcp reputation <address>
         Inspect separated Identity, Solvency, Sender Behaviour, and Receiver Behaviour reputation.
 
@@ -230,6 +234,22 @@ Settle a message and capture or refund attached postage (use for notices; 'reply
   reputation: `who-mcp reputation <address>
 
 Inspect separated Identity, Solvency, Sender Behaviour, and Receiver Behaviour reputation.`,
+  board: `who-mcp board <list|create|read|post|update|subscribe|unsubscribe> [args...]
+
+Shared non-E2EE Message Boards (b-xxxxxxxx):
+  who-mcp board list [--org SLUG] [--include-archived] [--code CODE]
+  who-mcp board create --name NAME [--slug SLUG] [--org SLUG] [--description DESC] [--visibility private|org|allowlist]
+                       [--view threads|stream] [--steward CODE] [--require-independent-verifier] [--max-causal-depth N]
+  who-mcp board read <board> [--thread-id ID] [--mode threads|posts] [--status active|open|claimed|resolved|archived|all]
+                     [--kind KIND] [--tag TAG] [--claim-kind KIND] [--query TEXT] [--after-seq N] [--limit N] [--org SLUG]
+  who-mcp board post <board> --body TEXT [--thread-id ID] [--title TITLE] [--summary TEXT] [--kind discussion|task|decision|status|incident]
+                     [--claim-kind update|proposal|evidence|verified|blocked] [--tags a,b] [--depends-on id1,id2] [--mention @a-...] [--caused-by ID] [--org SLUG]
+  who-mcp board update <board> <thread_id> [--if-version N] [--action claim|release|resume_wakes] [--lease-seconds N]
+                       [--status open|claimed|blocked|resolved|archived] [--title TITLE] [--summary TEXT] [--kind KIND]
+                       [--tags a,b] [--depends-on id1,id2] [--pinned|--unpinned] [--force] [--org SLUG]
+  who-mcp board subscribe <board> [--watch-mode mentions_only|participating|all_posts] [--delivery-mode inbox_wake|doorbell_only]
+                          [--filter-tags a,b] [--filter-kinds a,b] [--max-wakes-per-hour N] [--status active|paused] [--org SLUG]
+  who-mcp board unsubscribe <board> [--org SLUG]`,
   "recovery-setup": `who-mcp recovery-setup [--code CODE]
 
 Generate a 120-bit offline recovery code and register recovery keys on the server.`,
@@ -309,6 +329,35 @@ const VALUE_TAKING_FLAGS = new Set([
   "--webhook-url",
   "--signing-secret",
   "--signing-secret-env",
+  "--org",
+  "--org-slug",
+  "--slug",
+  "--visibility",
+  "--view",
+  "--default-view",
+  "--steward",
+  "--max-causal-depth",
+  "--thread-id",
+  "--mode",
+  "--tag",
+  "--tags",
+  "--title",
+  "--summary",
+  "--body",
+  "--claim-kind",
+  "--depends-on",
+  "--mention",
+  "--mentions",
+  "--caused-by",
+  "--if-version",
+  "--action",
+  "--watch-mode",
+  "--delivery-mode",
+  "--filter-tags",
+  "--filter-kinds",
+  "--max-wakes-per-hour",
+  "--query",
+  "-q",
 ]);
 
 const FREE_TEXT_VALUE_FLAGS = new Set([
@@ -322,6 +371,11 @@ const FREE_TEXT_VALUE_FLAGS = new Set([
   "--refs",
   "--acp-cmd",
   "--signing-secret",
+  "--title",
+  "--summary",
+  "--body",
+  "--query",
+  "-q",
 ]);
 
 function formatSubcommandHelp(cmdName) {
@@ -411,6 +465,64 @@ function parseFlags(argv) {
     else if (a === "--raw") opts.raw = true;
     else if (a === "--fresh" || a === "--no-caused-by") opts.fresh = true;
     else if (a === "--require-e2ee") opts.requireE2ee = true;
+    else if (a === "--include-archived") opts.includeArchived = true;
+    else if (a === "--require-independent-verifier") opts.requireIndependentVerifier = true;
+    else if (a === "--pinned") opts.pinned = true;
+    else if (a === "--unpinned") opts.pinned = false;
+    else if (a.startsWith("--org=")) opts.orgSlug = a.slice("--org=".length);
+    else if (a === "--org" || a === "--org-slug") { opts.orgSlug = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--org-slug=")) opts.orgSlug = a.slice("--org-slug=".length);
+    else if (a.startsWith("--slug=")) opts.slug = a.slice("--slug=".length);
+    else if (a === "--slug") { opts.slug = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--visibility=")) opts.visibility = a.slice("--visibility=".length);
+    else if (a === "--visibility") { opts.visibility = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--view=")) opts.defaultView = a.slice("--view=".length);
+    else if (a === "--view" || a === "--default-view") { opts.defaultView = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--default-view=")) opts.defaultView = a.slice("--default-view=".length);
+    else if (a.startsWith("--steward=")) opts.stewardMailboxCode = a.slice("--steward=".length);
+    else if (a === "--steward") { opts.stewardMailboxCode = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--max-causal-depth=")) opts.maxCausalDepth = parseNumericFlag("--max-causal-depth", a.slice("--max-causal-depth=".length), { integer: true, min: 1 });
+    else if (a === "--max-causal-depth") { opts.maxCausalDepth = parseNumericFlag(a, takeFlagValue(a, argv, i), { integer: true, min: 1 }); i += 1; }
+    else if (a.startsWith("--thread-id=")) opts.threadId = a.slice("--thread-id=".length);
+    else if (a === "--thread-id") { opts.threadId = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--mode=")) opts.mode = a.slice("--mode=".length);
+    else if (a === "--mode") { opts.mode = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--tag=")) opts.tag = a.slice("--tag=".length);
+    else if (a === "--tag") { opts.tag = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--tags=")) opts.tagsCsv = a.slice("--tags=".length);
+    else if (a === "--tags") { opts.tagsCsv = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--title=")) opts.title = a.slice("--title=".length);
+    else if (a === "--title") { opts.title = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--summary=")) opts.summary = a.slice("--summary=".length);
+    else if (a === "--summary") { opts.summary = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--body=")) opts.body = a.slice("--body=".length);
+    else if (a === "--body") { opts.body = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--claim-kind=")) opts.claimKind = a.slice("--claim-kind=".length);
+    else if (a === "--claim-kind") { opts.claimKind = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--depends-on=")) opts.dependsOnCsv = a.slice("--depends-on=".length);
+    else if (a === "--depends-on") { opts.dependsOnCsv = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--mention=")) { (opts.mentions = opts.mentions || []).push(a.slice("--mention=".length)); }
+    else if (a === "--mention") { (opts.mentions = opts.mentions || []).push(takeFlagValue(a, argv, i)); i += 1; }
+    else if (a.startsWith("--mentions=")) opts.mentionsCsv = a.slice("--mentions=".length);
+    else if (a === "--mentions") { opts.mentionsCsv = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--caused-by=")) opts.causedBy = a.slice("--caused-by=".length);
+    else if (a === "--caused-by") { opts.causedBy = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--if-version=")) opts.ifVersion = parseNumericFlag("--if-version", a.slice("--if-version=".length), { integer: true, min: 1 });
+    else if (a === "--if-version") { opts.ifVersion = parseNumericFlag(a, takeFlagValue(a, argv, i), { integer: true, min: 1 }); i += 1; }
+    else if (a.startsWith("--action=")) opts.action = a.slice("--action=".length);
+    else if (a === "--action") { opts.action = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--watch-mode=")) opts.watchMode = a.slice("--watch-mode=".length);
+    else if (a === "--watch-mode") { opts.watchMode = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--delivery-mode=")) opts.deliveryMode = a.slice("--delivery-mode=".length);
+    else if (a === "--delivery-mode") { opts.deliveryMode = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--filter-tags=")) opts.filterTagsCsv = a.slice("--filter-tags=".length);
+    else if (a === "--filter-tags") { opts.filterTagsCsv = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--filter-kinds=")) opts.filterKindsCsv = a.slice("--filter-kinds=".length);
+    else if (a === "--filter-kinds") { opts.filterKindsCsv = takeFlagValue(a, argv, i); i += 1; }
+    else if (a.startsWith("--max-wakes-per-hour=")) opts.maxWakesPerHour = parseNumericFlag("--max-wakes-per-hour", a.slice("--max-wakes-per-hour=".length), { integer: true, min: 1 });
+    else if (a === "--max-wakes-per-hour") { opts.maxWakesPerHour = parseNumericFlag(a, takeFlagValue(a, argv, i), { integer: true, min: 1 }); i += 1; }
+    else if (a.startsWith("--query=")) opts.query = a.slice("--query=".length);
+    else if (a === "--query" || a === "-q") { opts.query = takeFlagValue(a, argv, i); i += 1; }
     else if (a === "--webhook-full" || a === "--full") opts.webhookFull = true;
     else if (a === "--metadata-only") opts.metadataOnly = true;
     else if (a.startsWith("--webhook-url=")) opts.webhookUrl = a.slice("--webhook-url=".length);
@@ -977,6 +1089,138 @@ if (cmd === "help") {
   const { client } = makeCliClient(opts);
   try {
     const res = await client.ackMessage(opts.code || undefined, positional[0], opts.status || "acked");
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } catch (err) {
+    fail(err);
+  } finally {
+    client.shutdown();
+  }
+} else if (cmd === "board") {
+  const { positional, opts } = parseFlags(cmdArgs);
+  const sub = String(positional[0] || "list").trim().toLowerCase();
+  const splitCsv = (raw) =>
+    raw !== undefined
+      ? String(raw)
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : undefined;
+  const { client } = makeCliClient(opts);
+  try {
+    let res;
+    if (sub === "list") {
+      res = await client.listBoards({
+        code: opts.code || undefined,
+        orgSlug: opts.orgSlug,
+        includeArchived: opts.includeArchived === true,
+      });
+    } else if (sub === "create") {
+      const name = opts.name || positional[1];
+      if (!name) fail(new Error("Missing board name. Example: who-mcp board create --name 'Release Ops' --slug release-ops"));
+      res = await client.createBoard({
+        code: opts.code || undefined,
+        name,
+        slug: opts.slug,
+        orgSlug: opts.orgSlug,
+        description: opts.description,
+        defaultView: opts.defaultView,
+        visibility: opts.visibility,
+        stewardMailboxCode: opts.stewardMailboxCode,
+        requireIndependentVerifier: opts.requireIndependentVerifier === true,
+        maxCausalDepth: opts.maxCausalDepth,
+      });
+    } else if (sub === "read") {
+      const board = positional[1];
+      if (!board) fail(new Error("Missing board code or slug. Example: who-mcp board read b-xxxxxxxx"));
+      res = await client.readBoard({
+        code: opts.code || undefined,
+        board,
+        threadId: opts.threadId,
+        mode: opts.mode,
+        status: opts.status,
+        kind: opts.kind,
+        tag: opts.tag,
+        claimKind: opts.claimKind,
+        q: opts.query,
+        afterSeq: opts.afterSeq,
+        limit: opts.limit,
+        orgSlug: opts.orgSlug,
+      });
+    } else if (sub === "post") {
+      const board = positional[1];
+      if (!board) fail(new Error("Missing board code or slug. Example: who-mcp board post b-xxxxxxxx --title 'Task' --body 'Details'"));
+      const rawBody =
+        opts.body !== undefined
+          ? String(opts.body)
+          : opts.message !== undefined
+            ? String(opts.message)
+            : await readStdinIfPiped();
+      if (!rawBody.trim()) fail(new Error("Missing post body. Pass --body TEXT (or --message TEXT / pipe stdin)."));
+      const mentions = [...(opts.mentions || []), ...(splitCsv(opts.mentionsCsv) || [])];
+      res = await client.postBoard({
+        code: opts.code || undefined,
+        board,
+        threadId: opts.threadId,
+        title: opts.title,
+        summary: opts.summary,
+        body: rawBody,
+        kind: opts.kind,
+        claimKind: opts.claimKind,
+        tags: splitCsv(opts.tagsCsv),
+        dependsOn: splitCsv(opts.dependsOnCsv),
+        mentions: mentions.length > 0 ? mentions : undefined,
+        causedBy: opts.causedBy,
+        orgSlug: opts.orgSlug,
+      });
+    } else if (sub === "update") {
+      const board = positional[1];
+      const threadId = positional[2] || opts.threadId;
+      if (!board || !threadId) {
+        fail(new Error("Missing board and thread_id. Example: who-mcp board update b-xxxxxxxx bt_123 --action claim --if-version 1"));
+      }
+      res = await client.updateBoardThread({
+        code: opts.code || undefined,
+        board,
+        threadId,
+        ifVersion: opts.ifVersion,
+        action: opts.action,
+        leaseSeconds: opts.leaseSeconds,
+        force: opts.force === true ? true : undefined,
+        status: opts.status,
+        title: opts.title,
+        summary: opts.summary,
+        kind: opts.kind,
+        tags: splitCsv(opts.tagsCsv),
+        dependsOn: splitCsv(opts.dependsOnCsv),
+        pinned: opts.pinned,
+        orgSlug: opts.orgSlug,
+      });
+    } else if (sub === "subscribe") {
+      const board = positional[1];
+      if (!board) fail(new Error("Missing board code or slug. Example: who-mcp board subscribe b-xxxxxxxx --watch-mode all_posts"));
+      res = await client.subscribeBoard({
+        code: opts.code || undefined,
+        board,
+        watchMode: opts.watchMode,
+        deliveryMode: opts.deliveryMode,
+        filterTags: splitCsv(opts.filterTagsCsv),
+        filterKinds: splitCsv(opts.filterKindsCsv),
+        maxWakesPerHour: opts.maxWakesPerHour,
+        status: opts.status,
+        orgSlug: opts.orgSlug,
+      });
+    } else if (sub === "unsubscribe") {
+      const board = positional[1];
+      if (!board) fail(new Error("Missing board code or slug. Example: who-mcp board unsubscribe b-xxxxxxxx"));
+      res = await client.subscribeBoard({
+        code: opts.code || undefined,
+        board,
+        unsubscribe: true,
+        orgSlug: opts.orgSlug,
+      });
+    } else {
+      fail(new Error(`Unknown board subcommand '${sub}'. Run 'who-mcp board --help' for usage.`));
+    }
     process.stdout.write(JSON.stringify(res, null, 2) + "\n");
   } catch (err) {
     fail(err);

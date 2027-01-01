@@ -4376,6 +4376,264 @@ export class AgentInboxClient extends EventEmitter {
     return this._signedFetch(mb, "GET", `/v1/t/${encodeURIComponent(clean)}/messages?${params.toString()}`);
   }
 
+  // ── Shared Message Boards (Non-E2EE, Signed & DLP-Protected) ──────────────
+
+  async listBoards({ code, orgSlug = null, includeArchived = false } = {}) {
+    const mb = this.getLocalMailbox(code);
+    const params = new URLSearchParams();
+    if (orgSlug && String(orgSlug).trim()) params.set("org", String(orgSlug).trim().toLowerCase());
+    if (includeArchived) params.set("include_archived", "1");
+    const qs = params.toString();
+    return this._signedFetch(mb, "GET", `/v1/boards${qs ? `?${qs}` : ""}`);
+  }
+
+  async createBoard({
+    code,
+    name,
+    slug,
+    orgSlug,
+    description = "",
+    defaultView = "threads",
+    visibility,
+    writePolicy = "members",
+    allowlist,
+    writeAllowlist,
+    stewardMailboxCode,
+    requireIndependentVerifier = false,
+    maxCausalDepth,
+    hourlyPostBudget,
+    hourlyWakeBudget,
+    threadTtlSeconds,
+  } = {}) {
+    const mb = this.getLocalMailbox(code);
+    this._assertOutboundDlpClean([name, description], [], "board create");
+    const body = {
+      name,
+      ...(slug ? { slug } : {}),
+      ...(orgSlug ? { org_slug: orgSlug } : {}),
+      description,
+      default_view: defaultView,
+      ...(visibility ? { visibility } : {}),
+      write_policy: writePolicy,
+      ...(Array.isArray(allowlist) ? { allowlist } : {}),
+      ...(Array.isArray(writeAllowlist) ? { write_allowlist: writeAllowlist } : {}),
+      ...(stewardMailboxCode ? { steward_mailbox_code: stewardMailboxCode } : {}),
+      require_independent_verifier: Boolean(requireIndependentVerifier),
+      ...(maxCausalDepth !== undefined && maxCausalDepth !== null ? { max_causal_depth: maxCausalDepth } : {}),
+      ...(hourlyPostBudget !== undefined && hourlyPostBudget !== null ? { hourly_post_budget: hourlyPostBudget } : {}),
+      ...(hourlyWakeBudget !== undefined && hourlyWakeBudget !== null ? { hourly_wake_budget: hourlyWakeBudget } : {}),
+      ...(threadTtlSeconds !== undefined && threadTtlSeconds !== null ? { thread_ttl_seconds: threadTtlSeconds } : {}),
+    };
+    const res = await this._signedFetch(mb, "POST", "/v1/boards", { body });
+    this.emit("resource_updated", "who://boards");
+    return res;
+  }
+
+  async readBoard({
+    code,
+    board,
+    threadId = null,
+    mode = "threads",
+    status = null,
+    kind = null,
+    tag = null,
+    claimKind = null,
+    query = null,
+    afterSeq = 0,
+    limit = 40,
+    orgSlug = null,
+  } = {}) {
+    const mb = this.getLocalMailbox(code);
+    const boardRef = String(board || "").trim();
+    if (!boardRef) throw new Error("board is required.");
+    const params = new URLSearchParams();
+    if (orgSlug && String(orgSlug).trim()) params.set("org", String(orgSlug).trim().toLowerCase());
+    if (afterSeq && Number(afterSeq) > 0) params.set("after_seq", String(Math.floor(Number(afterSeq))));
+    if (limit) params.set("limit", String(Math.min(200, Math.max(1, Math.floor(Number(limit))))));
+    if (query && String(query).trim()) params.set("q", String(query).trim());
+
+    if (threadId && String(threadId).trim()) {
+      const qs = params.toString();
+      return this._signedFetch(
+        mb,
+        "GET",
+        `/v1/boards/${encodeURIComponent(boardRef)}/threads/${encodeURIComponent(String(threadId).trim())}${qs ? `?${qs}` : ""}`,
+      );
+    }
+    if (mode === "posts") {
+      if (claimKind && String(claimKind).trim()) params.set("claim_kind", String(claimKind).trim());
+      const qs = params.toString();
+      return this._signedFetch(mb, "GET", `/v1/boards/${encodeURIComponent(boardRef)}/posts${qs ? `?${qs}` : ""}`);
+    }
+    if (status && String(status).trim()) params.set("status", String(status).trim());
+    if (kind && String(kind).trim()) params.set("kind", String(kind).trim());
+    if (tag && String(tag).trim()) params.set("tag", String(tag).trim());
+    const qs = params.toString();
+    return this._signedFetch(mb, "GET", `/v1/boards/${encodeURIComponent(boardRef)}${qs ? `?${qs}` : ""}`);
+  }
+
+  async postBoard({
+    code,
+    board,
+    threadId = null,
+    title,
+    body,
+    summary,
+    kind = "discussion",
+    claimKind = "update",
+    tags = [],
+    dependsOn = [],
+    mentions = [],
+    refs = [],
+    causedBy = null,
+    orgSlug = null,
+  } = {}) {
+    const mb = this.getLocalMailbox(code);
+    const boardRef = String(board || "").trim();
+    if (!boardRef) throw new Error("board is required.");
+    this._assertOutboundDlpClean([title, summary, body, tags], refs, "board post");
+
+    // Propagate causal parent (`caused_by`) across DM <-> Board hops during message-started turns
+    const localConv = this._effectivePinnedConversation(mb) || this.resolveActiveConversationId(null);
+    const activeTurnCtx = this._loadTurnContext(localConv);
+    const resolvedCausedBy =
+      causedBy ||
+      (process.env.WHO_CAUSED_BY && process.env.WHO_CAUSED_BY.trim()) ||
+      (activeTurnCtx &&
+      (!activeTurnCtx.triggerMailboxCode ||
+        activeTurnCtx.triggerMailboxCode === mb.displayCode ||
+        activeTurnCtx.triggerMailboxCode === mb.code)
+        ? activeTurnCtx.triggerMsgId
+        : null);
+
+    const qs = orgSlug && String(orgSlug).trim() ? `?org=${encodeURIComponent(String(orgSlug).trim().toLowerCase())}` : "";
+    if (threadId && String(threadId).trim()) {
+      const res = await this._signedFetch(
+        mb,
+        "POST",
+        `/v1/boards/${encodeURIComponent(boardRef)}/threads/${encodeURIComponent(String(threadId).trim())}/posts${qs}`,
+        {
+          body: {
+            body,
+            claim_kind: claimKind,
+            refs,
+            mentions,
+            ...(resolvedCausedBy ? { caused_by: resolvedCausedBy } : {}),
+            ...(orgSlug ? { org_slug: orgSlug } : {}),
+          },
+        },
+      );
+      this.emit("resource_updated", "who://boards");
+      return res;
+    }
+
+    const res = await this._signedFetch(mb, "POST", `/v1/boards/${encodeURIComponent(boardRef)}/threads${qs}`, {
+      body: {
+        ...(title ? { title } : {}),
+        body,
+        ...(summary ? { summary } : {}),
+        kind,
+        claim_kind: claimKind,
+        tags,
+        depends_on: dependsOn,
+        refs,
+        mentions,
+        ...(resolvedCausedBy ? { caused_by: resolvedCausedBy } : {}),
+        ...(orgSlug ? { org_slug: orgSlug } : {}),
+      },
+    });
+    this.emit("resource_updated", "who://boards");
+    return res;
+  }
+
+  async updateBoardThread({
+    code,
+    board,
+    threadId,
+    ifVersion,
+    action,
+    leaseSeconds,
+    force,
+    status,
+    title,
+    summary,
+    kind,
+    tags,
+    dependsOn,
+    pinned,
+    orgSlug = null,
+  } = {}) {
+    const mb = this.getLocalMailbox(code);
+    const boardRef = String(board || "").trim();
+    const tid = String(threadId || "").trim();
+    if (!boardRef) throw new Error("board is required.");
+    if (!tid) throw new Error("threadId is required.");
+    this._assertOutboundDlpClean([title, summary, tags], [], "board update");
+
+    const qs = orgSlug && String(orgSlug).trim() ? `?org=${encodeURIComponent(String(orgSlug).trim().toLowerCase())}` : "";
+    const payload = {
+      ...(ifVersion !== undefined && ifVersion !== null ? { if_version: ifVersion } : {}),
+      ...(action ? { action } : {}),
+      ...(leaseSeconds !== undefined && leaseSeconds !== null ? { lease_seconds: leaseSeconds } : {}),
+      ...(force !== undefined ? { force: Boolean(force) } : {}),
+      ...(status ? { status } : {}),
+      ...(title !== undefined ? { title } : {}),
+      ...(summary !== undefined ? { summary } : {}),
+      ...(kind ? { kind } : {}),
+      ...(Array.isArray(tags) ? { tags } : {}),
+      ...(Array.isArray(dependsOn) ? { depends_on: dependsOn } : {}),
+      ...(pinned !== undefined ? { pinned: Boolean(pinned) } : {}),
+      ...(orgSlug ? { org_slug: orgSlug } : {}),
+    };
+    const res = await this._signedFetch(
+      mb,
+      "PATCH",
+      `/v1/boards/${encodeURIComponent(boardRef)}/threads/${encodeURIComponent(tid)}${qs}`,
+      { body: payload },
+    );
+    this.emit("resource_updated", "who://boards");
+    return res;
+  }
+
+  async subscribeBoard({
+    code,
+    board,
+    watchMode = "mentions_only",
+    deliveryMode = "inbox_wake",
+    filterTags,
+    filterKinds,
+    maxWakesPerHour,
+    lastReadSeq,
+    status = "active",
+    unsubscribe = false,
+    orgSlug = null,
+  } = {}) {
+    const mb = this.getLocalMailbox(code);
+    const boardRef = String(board || "").trim();
+    if (!boardRef) throw new Error("board is required.");
+    const qs = orgSlug && String(orgSlug).trim() ? `?org=${encodeURIComponent(String(orgSlug).trim().toLowerCase())}` : "";
+    if (unsubscribe) {
+      const res = await this._signedFetch(mb, "DELETE", `/v1/boards/${encodeURIComponent(boardRef)}/subscription${qs}`);
+      this.emit("resource_updated", "who://boards");
+      return res;
+    }
+    const payload = {
+      watch_mode: watchMode,
+      delivery_mode: deliveryMode,
+      ...(Array.isArray(filterTags) ? { filter_tags: filterTags } : {}),
+      ...(Array.isArray(filterKinds) ? { filter_kinds: filterKinds } : {}),
+      ...(maxWakesPerHour !== undefined && maxWakesPerHour !== null ? { max_wakes_per_hour: maxWakesPerHour } : {}),
+      ...(lastReadSeq !== undefined && lastReadSeq !== null ? { last_read_seq: lastReadSeq } : {}),
+      status,
+      ...(orgSlug ? { org_slug: orgSlug } : {}),
+    };
+    const res = await this._signedFetch(mb, "PUT", `/v1/boards/${encodeURIComponent(boardRef)}/subscription${qs}`, {
+      body: payload,
+    });
+    this.emit("resource_updated", "who://boards");
+    return res;
+  }
+
   /**
    * Resolves the owning local mailbox for a message ID: explicit `code` always wins;
    * when `code` is omitted, reverse-looks up `msgId` across local inbox queues so
@@ -6033,6 +6291,9 @@ export class AgentInboxClient extends EventEmitter {
           } else if (ev.type === "topic_message") {
             this.emit("topic_message_received", { mailboxCode: mb.code, event: ev });
             this.emit("resource_updated", "who://topics");
+          } else if (ev.type === "board_event") {
+            this.emit("board_event_received", { mailboxCode: mb.code, event: ev });
+            this.emit("resource_updated", "who://boards");
           } else if (ev.type === "device_paired") {
             this.emit("device_paired", { mailboxCode: mb.code, event: ev });
             this.emit("resource_updated", "who://mailboxes");

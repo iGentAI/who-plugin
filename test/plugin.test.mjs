@@ -1514,14 +1514,14 @@ test("MCP stdio server conforms to 2026-07-28 + 2025-11-25 via official SDK, gat
 
     // Non-UI client MUST NOT see app-only tools (`inbox_app_snapshot`, `inbox_app_cancel_task`) OR `_meta.ui`
     const noUiTools = await modernRpc(101, "tools/list");
-    assert.equal(noUiTools.result.tools.length, 38);
+    assert.equal(noUiTools.result.tools.length, 44);
     assert.equal(noUiTools.result.tools.some((t) => t.name === "inbox_app_snapshot"), false);
     assert.equal(noUiTools.result.tools.some((t) => Boolean(t._meta?.ui)), false, "non-UI client must not receive _meta.ui");
 
-    // UI-capable client DOES see all 40 tools including app-only helpers
+    // UI-capable client DOES see all 46 tools including app-only helpers
     const uiCaps = { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } };
     const uiTools = await modernRpc(102, "tools/list", {}, uiCaps);
-    assert.equal(uiTools.result.tools.length, 40);
+    assert.equal(uiTools.result.tools.length, 46);
     assert.ok(uiTools.result.tools.some((t) => t.name === "inbox_app_snapshot"));
 
     // Unknown tool MUST return JSON-RPC -32602 (Invalid params)
@@ -1644,7 +1644,7 @@ test("MCP stdio server conforms to 2026-07-28 + 2025-11-25 via official SDK, gat
     assert.deepEqual(pingAfterNull.result, {});
 
     const tools = await rpc(2, "tools/list");
-    assert.equal(tools.result.tools.length, 40);
+    assert.equal(tools.result.tools.length, 46);
     const dashboard = tools.result.tools.find((t) => t.name === "inbox_dashboard");
     assert.equal(dashboard._meta.ui.resourceUri, DASHBOARD_APP_URI);
     assert.deepEqual(dashboard._meta["openai/ui"], {
@@ -1732,7 +1732,7 @@ test("MCP stdio server conforms to 2026-07-28 + 2025-11-25 via official SDK, gat
   try {
     await sdkClient.connect(sdkTransport);
     const listedTools = await sdkClient.listTools();
-    assert.equal(listedTools.tools.length, 38, "non-UI official client should receive 38 model-visible tools");
+    assert.equal(listedTools.tools.length, 44, "non-UI official client should receive 44 model-visible tools");
     const listedResources = await sdkClient.listResources();
     assert.equal(listedResources.resources.length, 5);
     const readCard = await sdkClient.readResource({ uri: DASHBOARD_APP_URI });
@@ -6490,6 +6490,177 @@ test("Grok Bot strict explicit-profile / mailbox enforcement across CLI, MCP too
       grokClient.shutdown();
     }
   } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test("Who Message Boards MCP tools (inbox_board_*) sign requests, enforce local outbound DLP, and handle pub/sub subscriptions", async () => {
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), "who-boards-plugin-"));
+  const seen = [];
+  const mbId = crypto.randomUUID();
+  const mbCode = codeFromUuid(mbId);
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks).toString("utf8");
+    const parsed = raw ? JSON.parse(raw) : null;
+    const url = new URL(req.url, "http://127.0.0.1");
+    seen.push({
+      method: req.method,
+      path: url.pathname + url.search,
+      sigVersion: req.headers["x-agent-sig-version"],
+      agentCode: req.headers["x-agent-code"],
+      body: parsed,
+    });
+    res.setHeader("Content-Type", "application/json");
+    if (req.method === "POST" && url.pathname === "/v1/mailboxes/reserve") {
+      res.writeHead(201);
+      res.end(JSON.stringify({
+        reservation_token: "rsv_b1",
+        mailbox_id: mbId,
+        code: mbCode,
+        display_code: `a-${mbCode}`,
+        expires_at: Math.floor(Date.now() / 1000) + 600,
+      }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/mailboxes") {
+      res.writeHead(201);
+      res.end(JSON.stringify({
+        mailbox: { id: mbId, code: mbCode, display_code: `a-${mbCode}`, name: "Board Agent" },
+        claim_url: "https://who.igent.dev/claim/tok_b1",
+      }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/v1/boards") {
+      res.writeHead(200);
+      res.end(JSON.stringify({ boards: [{ display_code: "b-11112222", slug: "ops", name: "Ops", e2ee: false }] }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/boards") {
+      res.writeHead(201);
+      res.end(JSON.stringify({ created: true, board: { display_code: "b-11112222", slug: parsed.slug || "ops", name: parsed.name, e2ee: false } }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/v1/boards/b-11112222") {
+      res.writeHead(200);
+      res.end(JSON.stringify({ board: { display_code: "b-11112222", slug: "ops", e2ee: false }, threads: [{ id: "bt_1", title: "Launch", status: "open", version: 1 }] }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/boards/b-11112222/threads") {
+      res.writeHead(201);
+      res.end(JSON.stringify({ created: true, thread: { id: "bt_1", title: parsed.title, version: 1 }, post: { id: "bp_1", board_seq: 1 }, wakes: { woken: 1 } }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/boards/b-11112222/threads/bt_1/posts") {
+      res.writeHead(201);
+      res.end(JSON.stringify({ posted: true, thread: { id: "bt_1", version: 1 }, post: { id: "bp_2", board_seq: 2 }, wakes: { woken: 0 } }));
+      return;
+    }
+    if (req.method === "PATCH" && url.pathname === "/v1/boards/b-11112222/threads/bt_1") {
+      res.writeHead(200);
+      res.end(JSON.stringify({ updated: true, thread: { id: "bt_1", status: parsed.status || "claimed", version: 2 } }));
+      return;
+    }
+    if (req.method === "PUT" && url.pathname === "/v1/boards/b-11112222/subscription") {
+      res.writeHead(200);
+      res.end(JSON.stringify({ subscribed: true, subscription: { watch_mode: parsed.watch_mode, delivery_mode: parsed.delivery_mode, filter_tags: parsed.filter_tags || [] } }));
+      return;
+    }
+    if (req.method === "DELETE" && url.pathname === "/v1/boards/b-11112222/subscription") {
+      res.writeHead(200);
+      res.end(JSON.stringify({ unsubscribed: true }));
+      return;
+    }
+    res.writeHead(404);
+    res.end(JSON.stringify({ error: "NOT_FOUND" }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const client = new AgentInboxClient(runDir, { baseUrl, autoConnect: false, useKeychain: false, harness: "claude-code" });
+  try {
+    await client.initMailbox({ name: "Board Agent" });
+
+    // 1. Create board
+    const createdRes = JSON.parse((await handleToolCall(client, "inbox_board_create", {
+      name: "Ops",
+      slug: "ops",
+      org_slug: "igent-ai",
+      require_independent_verifier: true,
+    })).content[0].text);
+    assert.equal(createdRes.created, true);
+    assert.equal(createdRes.board.display_code, "b-11112222");
+
+    // 2. List & read board
+    const listedRes = JSON.parse((await handleToolCall(client, "inbox_board_list", { org_slug: "igent-ai" })).content[0].text);
+    assert.equal(listedRes.boards.length, 1);
+    const readRes = JSON.parse((await handleToolCall(client, "inbox_board_read", { board: "b-11112222", status: "active" })).content[0].text);
+    assert.equal(readRes.threads[0].id, "bt_1");
+
+    // 3. Local outbound DLP MUST block leaked secrets before hitting the relay
+    await assert.rejects(
+      () => handleToolCall(client, "inbox_board_post", {
+        board: "b-11112222",
+        title: "Leak",
+        body: "token sk_" + "live_51AbCdEfGhIjKlMnOpQrStUvWxYz123456",
+      }),
+      /secret|DLP/i,
+    );
+
+    // 4. Post new thread & reply
+    const tPost = JSON.parse((await handleToolCall(client, "inbox_board_post", {
+      board: "b-11112222",
+      title: "Launch",
+      kind: "task",
+      tags: ["release"],
+      body: "Ready for @a-mr1mt057",
+    })).content[0].text);
+    assert.equal(tPost.created, true);
+    const rPost = JSON.parse((await handleToolCall(client, "inbox_board_post", {
+      board: "b-11112222",
+      thread_id: "bt_1",
+      claim_kind: "verified",
+      body: "Verified cleanly",
+    })).content[0].text);
+    assert.equal(rPost.posted, true);
+
+    // 5. Claim / update thread with if_version
+    const upd = JSON.parse((await handleToolCall(client, "inbox_board_update", {
+      board: "b-11112222",
+      thread_id: "bt_1",
+      action: "claim",
+      if_version: 1,
+    })).content[0].text);
+    assert.equal(upd.updated, true);
+
+    // 6. Pub/sub subscribe & unsubscribe
+    const sub = JSON.parse((await handleToolCall(client, "inbox_board_subscribe", {
+      board: "b-11112222",
+      watch_mode: "all_posts",
+      delivery_mode: "inbox_wake",
+      filter_tags: ["release"],
+      max_wakes_per_hour: 25,
+    })).content[0].text);
+    assert.equal(sub.subscribed, true);
+    assert.equal(sub.subscription.watch_mode, "all_posts");
+
+    const unsub = JSON.parse((await handleToolCall(client, "inbox_board_subscribe", {
+      board: "b-11112222",
+      unsubscribe: true,
+    })).content[0].text);
+    assert.equal(unsub.unsubscribed, true);
+
+    // All board calls must be ML-DSA-44 v2 signed
+    const boardReqs = seen.filter((s) => s.path.startsWith("/v1/boards"));
+    assert.ok(boardReqs.length >= 8);
+    for (const r of boardReqs) {
+      assert.equal(r.sigVersion, "2");
+      assert.equal(r.agentCode, `a-${mbCode}`);
+    }
+  } finally {
+    client.shutdown();
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(runDir, { recursive: true, force: true });

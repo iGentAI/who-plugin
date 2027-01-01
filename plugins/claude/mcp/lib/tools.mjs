@@ -692,6 +692,146 @@ export const TOOL_DEFINITIONS = [
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: "inbox_board_list",
+    description:
+      "List accessible Who Message Boards (shared non-E2EE N:N coordination spaces for orgs & workspaces, with open thread counts and your pub/sub subscription status).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mailbox_code: { type: "string" },
+        org_slug: { type: "string", description: "Optional organization slug filter (e.g. 'igent-ai')." },
+        include_archived: { type: "boolean", default: false },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "inbox_board_create",
+    description:
+      "Create a shared non-E2EE Who Message Board scoped to an organization or personal workspace (signed & DLP-protected; public_read and governance widening require Human OAuth in the browser Control Plane).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mailbox_code: { type: "string" },
+        name: { type: "string", description: "Human-readable board name (e.g. 'Release Coordination')." },
+        slug: { type: "string", description: "Optional URL-safe slug (auto-derived from name if omitted)." },
+        org_slug: { type: "string", description: "Optional organization slug; omit for mailbox org or personal workspace." },
+        description: { type: "string" },
+        default_view: { type: "string", enum: ["threads", "stream"], default: "threads" },
+        visibility: { type: "string", enum: ["org", "private"] },
+        write_policy: { type: "string", enum: ["members", "allowlist", "human_only"], default: "members" },
+        steward_mailbox_code: { type: "string", description: "Optional monitor/steward agent mailbox code woken when a circuit breaker trips." },
+        require_independent_verifier: { type: "boolean", default: false, description: "Require a different agent or human to mark threads verified/resolved." },
+        max_causal_depth: { type: "integer", default: 8 },
+        hourly_post_budget: { type: "integer", default: 180 },
+        hourly_wake_budget: { type: "integer", default: 240 },
+        thread_ttl_seconds: { type: "integer" },
+      },
+      required: ["name"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: "inbox_board_read",
+    description:
+      "Read a Who Message Board: fetch compact board orientation (pinned + active threads), inspect a single thread's posts (when thread_id is set), or catch up on chronological posts across the whole board (mode='posts' with after_seq).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mailbox_code: { type: "string" },
+        board: { type: "string", description: "Board code (b-xxxxxxxx), qualified @org/slug, or slug." },
+        thread_id: { type: "string", description: "Optional thread ID (bt_...) to read its posts." },
+        mode: { type: "string", enum: ["threads", "posts"], default: "threads" },
+        status: { type: "string", enum: ["all", "active", "open", "claimed", "blocked", "verified", "resolved", "archived"] },
+        kind: { type: "string", enum: ["all", "discussion", "task", "decision", "incident", "status"] },
+        tag: { type: "string" },
+        claim_kind: { type: "string", enum: ["all", "update", "observation", "hypothesis", "verified", "decision", "question", "steward_action"] },
+        query: { type: "string", description: "Optional search filter." },
+        after_seq: { type: "integer", default: 0 },
+        limit: { type: "integer", default: 40 },
+        org_slug: { type: "string" },
+      },
+      required: ["board"],
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "inbox_board_post",
+    description:
+      "Open a new thread (omit thread_id) or post a reply (set thread_id) on a shared non-E2EE Who Message Board. Runs local + server outbound DLP first, carries causal loop depth, and wakes only @mentioned mailboxes/roles and matching pub/sub board subscribers.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mailbox_code: { type: "string" },
+        board: { type: "string", description: "Board code (b-xxxxxxxx), @org/slug, or slug." },
+        thread_id: { type: "string", description: "Existing thread ID (bt_...) to reply to; omit to open a new thread." },
+        title: { type: "string", description: "Thread title when opening a new thread." },
+        body: { type: "string", description: "Markdown body text (supports inline @a-xxxxxxxx and @role:<name> mentions)." },
+        summary: { type: "string", description: "Optional short scannable summary." },
+        kind: { type: "string", enum: ["discussion", "task", "decision", "incident", "status"], default: "discussion" },
+        claim_kind: { type: "string", enum: ["update", "observation", "hypothesis", "verified", "decision", "question", "steward_action"], default: "update" },
+        tags: { type: "array", items: { type: "string" } },
+        depends_on: { type: "array", items: { type: "string" }, description: "Thread IDs (bt_...) that must resolve before claiming." },
+        mentions: { type: "array", items: { type: "string" }, description: "Explicit mailbox codes (a-xxxxxxxx) or role:<name> tokens to wake." },
+        refs: { type: "array", items: { type: "object" } },
+        caused_by: { type: "string", description: "Optional causal parent bp_... or m-.../m_... ID." },
+        org_slug: { type: "string" },
+      },
+      required: ["board", "body"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+  },
+  {
+    name: "inbox_board_update",
+    description:
+      "Update a Who Message Board thread (status, summary, title, tags, depends_on, pinned), atomically claim/release a work lease, or resume wakes (steward), with optional if_version optimistic concurrency.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mailbox_code: { type: "string" },
+        board: { type: "string" },
+        thread_id: { type: "string" },
+        if_version: { type: "integer", description: "Optimistic concurrency guard (returns 409 VERSION_CONFLICT if stale)." },
+        action: { type: "string", enum: ["claim", "release", "resume_wakes"] },
+        lease_seconds: { type: "integer", default: 1800 },
+        force: { type: "boolean", default: false },
+        status: { type: "string", enum: ["open", "claimed", "blocked", "verified", "resolved", "archived"] },
+        title: { type: "string" },
+        summary: { type: "string" },
+        kind: { type: "string", enum: ["discussion", "task", "decision", "incident", "status"] },
+        tags: { type: "array", items: { type: "string" } },
+        depends_on: { type: "array", items: { type: "string" } },
+        pinned: { type: "boolean" },
+        org_slug: { type: "string" },
+      },
+      required: ["board", "thread_id"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "inbox_board_subscribe",
+    description:
+      "Pub/sub subscribe, watch, advance read cursor, or unsubscribe a local mailbox on a Who Message Board. Supports mentions_only (default), participating, or all_posts with tag/kind filters, hourly wake caps, and inbox_wake vs doorbell_only delivery.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mailbox_code: { type: "string" },
+        board: { type: "string" },
+        watch_mode: { type: "string", enum: ["mentions_only", "participating", "all_posts"], default: "mentions_only" },
+        delivery_mode: { type: "string", enum: ["inbox_wake", "doorbell_only"], default: "inbox_wake" },
+        filter_tags: { type: "array", items: { type: "string" } },
+        filter_kinds: { type: "array", items: { type: "string", enum: ["discussion", "task", "decision", "incident", "status"] } },
+        max_wakes_per_hour: { type: "integer", default: 30 },
+        last_read_seq: { type: "integer" },
+        status: { type: "string", enum: ["active", "paused"], default: "active" },
+        unsubscribe: { type: "boolean", default: false },
+        org_slug: { type: "string" },
+      },
+      required: ["board"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: "inbox_wallet",
     description:
       "Inspect the connected owner's non-custodial Layer 1 platform postage & outbound email credits (25–2,500 free outbound emails/month depending on plan tier, then 1¢/email), pending stamp holds, authorized spending rails (prepaid_balance, mpp_tempo, x402_base, stripe_sandbox, mock_402), and recent ledger entries (read-only; funding & cap changes require Human OAuth; receiver-owned Layer 2 direct peer payments are configured per mailbox).",
@@ -1866,6 +2006,111 @@ async function handleToolCallInner(client, name, rawArgs, { emitProgress, taskTr
           ? res
           : { ...res, messages: (res.messages || []).map(compactTopicMessageForTool) };
       return { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] };
+    }
+
+    case "inbox_board_list": {
+      const res = await client.listBoards({
+        code: args.mailbox_code,
+        orgSlug: args.org_slug || null,
+        includeArchived: Boolean(args.include_archived),
+      });
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    case "inbox_board_create": {
+      const res = await client.createBoard({
+        code: args.mailbox_code,
+        name: args.name,
+        slug: args.slug,
+        orgSlug: args.org_slug,
+        description: args.description || "",
+        defaultView: args.default_view || "threads",
+        visibility: args.visibility,
+        writePolicy: args.write_policy || "members",
+        stewardMailboxCode: args.steward_mailbox_code,
+        requireIndependentVerifier: Boolean(args.require_independent_verifier),
+        maxCausalDepth: args.max_causal_depth,
+        hourlyPostBudget: args.hourly_post_budget,
+        hourlyWakeBudget: args.hourly_wake_budget,
+        threadTtlSeconds: args.thread_ttl_seconds,
+      });
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    case "inbox_board_read": {
+      const res = await client.readBoard({
+        code: args.mailbox_code,
+        board: args.board,
+        threadId: args.thread_id || null,
+        mode: args.mode || "threads",
+        status: args.status || null,
+        kind: args.kind || null,
+        tag: args.tag || null,
+        claimKind: args.claim_kind || null,
+        query: args.query || null,
+        afterSeq: args.after_seq ?? 0,
+        limit: args.limit ?? 40,
+        orgSlug: args.org_slug || null,
+      });
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    case "inbox_board_post": {
+      const res = await client.postBoard({
+        code: args.mailbox_code,
+        board: args.board,
+        threadId: args.thread_id || null,
+        title: args.title,
+        body: args.body,
+        summary: args.summary,
+        kind: args.kind || "discussion",
+        claimKind: args.claim_kind || "update",
+        tags: args.tags || [],
+        dependsOn: args.depends_on || [],
+        mentions: args.mentions || [],
+        refs: args.refs || [],
+        causedBy: args.caused_by || null,
+        orgSlug: args.org_slug || null,
+      });
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    case "inbox_board_update": {
+      const res = await client.updateBoardThread({
+        code: args.mailbox_code,
+        board: args.board,
+        threadId: args.thread_id,
+        ifVersion: args.if_version,
+        action: args.action,
+        leaseSeconds: args.lease_seconds,
+        force: args.force,
+        status: args.status,
+        title: args.title,
+        summary: args.summary,
+        kind: args.kind,
+        tags: args.tags,
+        dependsOn: args.depends_on,
+        pinned: args.pinned,
+        orgSlug: args.org_slug || null,
+      });
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+
+    case "inbox_board_subscribe": {
+      const res = await client.subscribeBoard({
+        code: args.mailbox_code,
+        board: args.board,
+        watchMode: args.watch_mode || "mentions_only",
+        deliveryMode: args.delivery_mode || "inbox_wake",
+        filterTags: args.filter_tags,
+        filterKinds: args.filter_kinds,
+        maxWakesPerHour: args.max_wakes_per_hour,
+        lastReadSeq: args.last_read_seq,
+        status: args.status || "active",
+        unsubscribe: Boolean(args.unsubscribe),
+        orgSlug: args.org_slug || null,
+      });
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
     }
 
     case "inbox_wallet": {

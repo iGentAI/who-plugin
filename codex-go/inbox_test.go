@@ -220,3 +220,85 @@ func TestPassivePluginVersionCaptureAndOptOut(t *testing.T) {
 		t.Fatalf("expected WHO_NO_UPDATE_CHECK=1 to suppress status, got %+v", suppressed)
 	}
 }
+
+func TestCodexGoBoardToolsExposedAndSigned(t *testing.T) {
+	var hits []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Agent-Sig-Version") != "2" {
+			t.Errorf("expected sig v2 on %s %s", r.Method, r.URL.Path)
+		}
+		hits = append(hits, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/boards":
+			_, _ = w.Write([]byte(`{"boards":[{"display_code":"b-go123456","slug":"ops","name":"Ops","e2ee":false}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/boards":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"created":true,"board":{"display_code":"b-go123456","slug":"ops","e2ee":false}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/boards/b-go123456":
+			_, _ = w.Write([]byte(`{"board":{"display_code":"b-go123456"},"threads":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/boards/b-go123456/threads":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"created":true,"thread":{"id":"bt_go1","version":1}}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/v1/boards/b-go123456/threads/bt_go1":
+			_, _ = w.Write([]byte(`{"updated":true,"thread":{"id":"bt_go1","status":"claimed","version":2}}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/boards/b-go123456/subscription":
+			_, _ = w.Write([]byte(`{"subscribed":true,"subscription":{"watch_mode":"all_posts"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	signKP, err := who.GenerateSigningKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encKP, err := who.GenerateXWingKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := who.NewMemoryStore()
+	mb := who.LocalMailbox{Code: "go000001", DisplayCode: "a-go000001", DeviceID: "dev_go1", BaseURL: srv.URL}
+	if err := store.SaveState(who.StoreState{
+		DefaultCode: mb.Code,
+		Mailboxes:   map[string]who.LocalMailbox{mb.Code: mb},
+		PeerPins:    map[string]who.PeerPin{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetKeys(mb.Code, who.MailboxKeys{
+		DeviceID: mb.DeviceID, DeviceSignPrivKey: signKP.PrivKey, DeviceEncPrivKey: encKP.PrivKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	client, err := who.NewClient(who.ClientOptions{BaseURL: srv.URL, Store: store, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	ctx := t.Context()
+	if _, err := client.ListBoards(ctx, who.ListBoardsOptions{Code: mb.Code}); err != nil {
+		t.Fatalf("ListBoards: %v", err)
+	}
+	if _, err := client.CreateBoard(ctx, who.CreateBoardOptions{Code: mb.Code, Name: "Ops", Slug: "ops"}); err != nil {
+		t.Fatalf("CreateBoard: %v", err)
+	}
+	if _, err := client.ReadBoard(ctx, who.ReadBoardOptions{Code: mb.Code, Board: "b-go123456"}); err != nil {
+		t.Fatalf("ReadBoard: %v", err)
+	}
+	if _, err := client.PostBoard(ctx, who.PostBoardOptions{Code: mb.Code, Board: "b-go123456", Title: "T1", Body: "Ready"}); err != nil {
+		t.Fatalf("PostBoard: %v", err)
+	}
+	v1 := 1
+	if _, err := client.UpdateBoardThread(ctx, who.UpdateBoardThreadOptions{Code: mb.Code, Board: "b-go123456", ThreadID: "bt_go1", Action: "claim", IfVersion: &v1}); err != nil {
+		t.Fatalf("UpdateBoardThread: %v", err)
+	}
+	if _, err := client.SubscribeBoard(ctx, who.SubscribeBoardOptions{Code: mb.Code, Board: "b-go123456", WatchMode: "all_posts"}); err != nil {
+		t.Fatalf("SubscribeBoard: %v", err)
+	}
+	if len(hits) != 6 {
+		t.Fatalf("expected 6 signed board calls, got %d: %v", len(hits), hits)
+	}
+}

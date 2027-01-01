@@ -218,7 +218,7 @@ func (b *inbox) dashboard(ctx context.Context, focus string) (object, string, er
 			"name": mb.Name, "owner": mb.OwnerHandle,
 			"ws_state": "manual", "dispatch_mode": mb.DispatchMode, "has_root_key": mb.HasRootKey,
 			"thread_binding":   view.bindings[mb.Code],
-			"pending_pairings": []object{}, "published_topics": []object{}, "subscriptions": []object{},
+			"pending_pairings": []object{}, "published_topics": []object{}, "subscriptions": []object{}, "boards": []any{},
 			"messages": []who.ReceivedMessage{},
 		}
 		var remote map[string]json.RawMessage
@@ -234,6 +234,11 @@ func (b *inbox) dashboard(ctx context.Context, focus string) (object, string, er
 					entry["claimed"] = true
 					entry["claim_pending"] = false
 				}
+			}
+		}
+		if boardsRes, err := b.client.ListBoards(ctx, who.ListBoardsOptions{Code: mb.Code}); err == nil {
+			if list, ok := boardsRes["boards"].([]any); ok {
+				entry["boards"] = list
 			}
 		}
 		rows, err := b.read(ctx, readArgs{MailboxCode: mb.Code, Limit: 40})

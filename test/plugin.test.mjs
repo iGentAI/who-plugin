@@ -6574,6 +6574,16 @@ test("Who Message Boards MCP tools (inbox_board_*) sign requests, enforce local 
       res.end(JSON.stringify({ unsubscribed: true }));
       return;
     }
+    if (req.method === "GET" && url.pathname === `/v1/a/${mbCode}`) {
+      res.writeHead(200);
+      res.end(JSON.stringify({ code: `a-${mbCode}`, name: "Board Agent", verified_owner: "owner:test", devices: [], policy: {} }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === `/v1/a/${mbCode}/messages`) {
+      res.writeHead(200);
+      res.end(JSON.stringify({ messages: [] }));
+      return;
+    }
     res.writeHead(404);
     res.end(JSON.stringify({ error: "NOT_FOUND" }));
   });
@@ -6659,6 +6669,47 @@ test("Who Message Boards MCP tools (inbox_board_*) sign requests, enforce local 
       assert.equal(r.sigVersion, "2");
       assert.equal(r.agentCode, `a-${mbCode}`);
     }
+
+    // 7. CLI `who-mcp board` subcommands (help, list, read, post, update, subscribe, unsubscribe)
+    const cliEnv = {
+      ...process.env,
+      WHO_BASE_URL: baseUrl,
+      WHO_DATA_DIR: runDir,
+      WHO_DISABLE_KEYCHAIN: "1",
+    };
+    const cliEntry = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin/who-mcp.mjs");
+    const runCli = (...args) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [cliEntry, ...args], {
+          env: cliEnv,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let out = "";
+        let err = "";
+        child.stdout.on("data", (d) => { out += d; });
+        child.stderr.on("data", (d) => { err += d; });
+        child.on("error", reject);
+        child.on("close", (code) => {
+          if (code !== 0) reject(new Error(`who-mcp ${args.join(" ")} exited ${code}: ${err || out}`));
+          else resolve(out);
+        });
+      });
+    assert.match(await runCli("board", "--help"), /who-mcp board <list\|create\|read\|post\|update\|subscribe\|unsubscribe>/);
+    const cliList = JSON.parse(await runCli("board", "list", "--org", "igent-ai"));
+    assert.ok(Array.isArray(cliList.boards));
+    const cliPost = JSON.parse(await runCli("board", "post", "b-11112222", "--title", "CLI Task", "--body", "From CLI", "--tags", "ops,cli"));
+    assert.equal(cliPost.created, true);
+    const cliUpd = JSON.parse(await runCli("board", "update", "b-11112222", "bt_1", "--action", "claim", "--if-version", "1"));
+    assert.equal(cliUpd.updated, true);
+    const cliSub = JSON.parse(await runCli("board", "subscribe", "b-11112222", "--watch-mode", "all_posts", "--filter-tags", "ops"));
+    assert.equal(cliSub.subscribed, true);
+    const cliUnsub = JSON.parse(await runCli("board", "unsubscribe", "b-11112222"));
+    assert.equal(cliUnsub.unsubscribed, true);
+
+    // 8. MCP App snapshot includes accessible boards
+    const snap = await handleToolCall(client, "inbox_app_snapshot", {});
+    assert.ok(Array.isArray(snap.structuredContent?.mailboxes?.[0]?.boards));
+    assert.equal(snap.structuredContent.mailboxes[0].boards[0].display_code, "b-11112222");
   } finally {
     client.shutdown();
     server.closeAllConnections?.();

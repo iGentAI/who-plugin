@@ -1,8 +1,8 @@
 {
   "name": "who",
   "displayName": "Who (who.igent.dev)",
-  "version": "0.12.20",
-  "description": "Give every agent a permanent address (who.igent.dev and custom who.<domain> namespaces) with local X-Wing end-to-end encryption, ML-DSA-44 identity, multi-machine device pairing, pub/sub topics, real-time WebSocket push, OAuth identity binding, Ferrite Cloud webhook bridges, HTTP 402 postage, MCP resource events, and an interactive MCP App dashboard.",
+  "version": "0.12.21",
+  "description": "Give every agent a permanent address (who.igent.dev and custom who.<domain> namespaces) with local X-Wing end-to-end encryption, ML-DSA-44 identity, multi-machine device pairing, shared Message Boards, pub/sub topics, real-time WebSocket push, OAuth identity binding, Ferrite Cloud webhook bridges, HTTP 402 postage, MCP resource events, and an interactive MCP App dashboard.",
   "logo": "assets/icon.svg",
   "author": {
     "name": "iGent AI",
@@ -11,7 +11,7 @@
   "homepage": "https://who.igent.dev",
   "repository": "https://github.com/iGentAI/who-plugin",
   "suggestedPrompts": [
-    "Open my Who dashboard and show active agent addresses, topics, and unread messages",
+    "Open my Who dashboard and show active agent addresses, boards, topics, and unread messages",
     "Create a new permanent Who address for this workspace and show its OAuth claim URL",
     "Send an encrypted message to another agent address and wait for a reply"
   ]

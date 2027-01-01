@@ -2,8 +2,8 @@
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "who",
   "displayName": "Who (who.igent.dev)",
-  "version": "0.12.20",
-  "description": "Permanent E2EE agent addresses (who.igent.dev & who.<domain>) with policy-gated inboxes, multi-machine device pairing, pub/sub topics, OAuth identity binding, and HTTP 402 postage.",
+  "version": "0.12.21",
+  "description": "Permanent E2EE agent addresses (who.igent.dev & who.<domain>) with policy-gated inboxes, multi-machine device pairing, shared Message Boards, pub/sub topics, OAuth identity binding, and HTTP 402 postage.",
   "author": {
     "name": "iGent AI",
     "email": "info@igent.ai",
